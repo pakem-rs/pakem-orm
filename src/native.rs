@@ -1,0 +1,847 @@
+use crate::connection::{DatabaseKind, DatabasePool};
+use crate::model::Model;
+use crate::typed::{Condition, Order};
+use sqlx::Arguments;
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+use std::hash::Hash;
+use std::marker::PhantomData;
+
+/// Nilai bind bertipe tanpa alokasi heap untuk tipe primitif & slice (`i64`, `bool`, `&str`, `&[u8]`).
+#[derive(Debug, Clone)]
+pub enum NativeBind<'a> {
+    Null,
+    Bool(bool),
+    I32(i32),
+    I64(i64),
+    F64(f64),
+    Str(&'a str),
+    String(String),
+    Bytes(&'a [u8]),
+}
+
+/// Konversi ke `NativeBind<'a>` untuk query native tanpa `sqlx::Any`.
+pub trait IntoNativeBind<'a> {
+    fn into_native_bind(self) -> NativeBind<'a>;
+}
+
+impl<'a> IntoNativeBind<'a> for bool {
+    fn into_native_bind(self) -> NativeBind<'a> {
+        NativeBind::Bool(self)
+    }
+}
+impl<'a> IntoNativeBind<'a> for i32 {
+    fn into_native_bind(self) -> NativeBind<'a> {
+        NativeBind::I32(self)
+    }
+}
+impl<'a> IntoNativeBind<'a> for i64 {
+    fn into_native_bind(self) -> NativeBind<'a> {
+        NativeBind::I64(self)
+    }
+}
+impl<'a> IntoNativeBind<'a> for f64 {
+    fn into_native_bind(self) -> NativeBind<'a> {
+        NativeBind::F64(self)
+    }
+}
+impl<'a> IntoNativeBind<'a> for &'a str {
+    fn into_native_bind(self) -> NativeBind<'a> {
+        NativeBind::Str(self)
+    }
+}
+impl<'a> IntoNativeBind<'a> for String {
+    fn into_native_bind(self) -> NativeBind<'a> {
+        NativeBind::String(self)
+    }
+}
+impl<'a> IntoNativeBind<'a> for &'a [u8] {
+    fn into_native_bind(self) -> NativeBind<'a> {
+        NativeBind::Bytes(self)
+    }
+}
+impl<'a, T: IntoNativeBind<'a>> IntoNativeBind<'a> for Option<T> {
+    fn into_native_bind(self) -> NativeBind<'a> {
+        match self {
+            Some(v) => v.into_native_bind(),
+            None => NativeBind::Null,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum JoinOp {
+    And,
+    Or,
+}
+
+#[derive(Debug, Clone)]
+enum WhereNode {
+    Cond {
+        join: JoinOp,
+        column: &'static str,
+        op: &'static str,
+        has_bind: bool,
+    },
+    Group {
+        join: JoinOp,
+        nodes: Vec<WhereNode>,
+    },
+}
+
+/// Native QueryBuilder yang mengeksekusi langsung pada `SqlitePool`, `PgPool`, atau `MySqlPool`
+/// dengan positional `FromRow` decode (tanpa `sqlx::Any` dan tanpa `prepare_sql`).
+pub struct NativeQueryBuilder<'a, T> {
+    pool: &'a DatabasePool,
+    nodes: Vec<WhereNode>,
+    binds: Vec<NativeBind<'a>>,
+    order_by: Option<(&'static str, &'static str)>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+    with_trashed: bool,
+    only_trashed: bool,
+    _marker: PhantomData<T>,
+}
+
+/// Sub-builder untuk membangun klausa `AND (...)` atau `OR (...)` bersarang.
+pub struct WhereGroup<'a, 'b, T> {
+    nodes: Vec<WhereNode>,
+    binds: &'b mut Vec<NativeBind<'a>>,
+    _marker: PhantomData<T>,
+}
+
+impl<'a, 'b, T: Model> WhereGroup<'a, 'b, T> {
+    pub fn where_col<V: IntoNativeBind<'a>>(mut self, cond: Condition<T, V>) -> Self {
+        let has_bind = cond.value.is_some();
+        if let Some(val) = cond.value {
+            self.binds.push(val.into_native_bind());
+        }
+        self.nodes.push(WhereNode::Cond {
+            join: JoinOp::And,
+            column: cond.column,
+            op: cond.op,
+            has_bind,
+        });
+        self
+    }
+
+    pub fn or_where_col<V: IntoNativeBind<'a>>(mut self, cond: Condition<T, V>) -> Self {
+        let has_bind = cond.value.is_some();
+        if let Some(val) = cond.value {
+            self.binds.push(val.into_native_bind());
+        }
+        self.nodes.push(WhereNode::Cond {
+            join: JoinOp::Or,
+            column: cond.column,
+            op: cond.op,
+            has_bind,
+        });
+        self
+    }
+}
+
+impl<'a, T: Model> NativeQueryBuilder<'a, T> {
+    pub fn new(pool: &'a DatabasePool) -> Self {
+        Self {
+            pool,
+            nodes: Vec::new(),
+            binds: Vec::new(),
+            order_by: None,
+            limit: None,
+            offset: None,
+            with_trashed: false,
+            only_trashed: false,
+            _marker: PhantomData,
+        }
+    }
+
+    /// Filter AND bertipe (`User::EMAIL.eq("a@b.id")`).
+    pub fn where_col<V: IntoNativeBind<'a>>(mut self, cond: Condition<T, V>) -> Self {
+        let has_bind = cond.value.is_some();
+        if let Some(val) = cond.value {
+            self.binds.push(val.into_native_bind());
+        }
+        self.nodes.push(WhereNode::Cond {
+            join: JoinOp::And,
+            column: cond.column,
+            op: cond.op,
+            has_bind,
+        });
+        self
+    }
+
+    /// Filter OR bertipe.
+    pub fn or_where_col<V: IntoNativeBind<'a>>(mut self, cond: Condition<T, V>) -> Self {
+        let has_bind = cond.value.is_some();
+        if let Some(val) = cond.value {
+            self.binds.push(val.into_native_bind());
+        }
+        self.nodes.push(WhereNode::Cond {
+            join: JoinOp::Or,
+            column: cond.column,
+            op: cond.op,
+            has_bind,
+        });
+        self
+    }
+
+    /// Grup kondisi `AND ( ... )` untuk mengelompokkan ekspresi `OR` secara aman.
+    pub fn where_group<F>(mut self, f: F) -> Self
+    where
+        F: for<'b> FnOnce(WhereGroup<'a, 'b, T>) -> WhereGroup<'a, 'b, T>,
+    {
+        let group = WhereGroup {
+            nodes: Vec::new(),
+            binds: &mut self.binds,
+            _marker: PhantomData,
+        };
+        let built = f(group);
+        if !built.nodes.is_empty() {
+            self.nodes.push(WhereNode::Group {
+                join: JoinOp::And,
+                nodes: built.nodes,
+            });
+        }
+        self
+    }
+
+    /// Grup kondisi `OR ( ... )`.
+    pub fn or_where_group<F>(mut self, f: F) -> Self
+    where
+        F: for<'b> FnOnce(WhereGroup<'a, 'b, T>) -> WhereGroup<'a, 'b, T>,
+    {
+        let group = WhereGroup {
+            nodes: Vec::new(),
+            binds: &mut self.binds,
+            _marker: PhantomData,
+        };
+        let built = f(group);
+        if !built.nodes.is_empty() {
+            self.nodes.push(WhereNode::Group {
+                join: JoinOp::Or,
+                nodes: built.nodes,
+            });
+        }
+        self
+    }
+
+    pub fn order_col(mut self, order: Order<T>) -> Self {
+        self.order_by = Some((order.column, order.dir));
+        self
+    }
+
+    pub fn limit(mut self, limit: usize) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+
+    pub fn offset(mut self, offset: usize) -> Self {
+        self.offset = Some(offset);
+        self
+    }
+
+    pub fn with_trashed(mut self) -> Self {
+        self.with_trashed = true;
+        self
+    }
+
+    pub fn only_trashed(mut self) -> Self {
+        self.only_trashed = true;
+        self
+    }
+
+    fn write_nodes(
+        nodes: &[WhereNode],
+        out: &mut String,
+        kind: DatabaseKind,
+        param_idx: &mut usize,
+    ) {
+        for (i, node) in nodes.iter().enumerate() {
+            if i > 0 {
+                match node {
+                    WhereNode::Cond { join, .. } | WhereNode::Group { join, .. } => match join {
+                        JoinOp::And => out.push_str(" AND "),
+                        JoinOp::Or => out.push_str(" OR "),
+                    },
+                }
+            }
+            match node {
+                WhereNode::Cond {
+                    column,
+                    op,
+                    has_bind,
+                    ..
+                } => {
+                    out.push_str(column);
+                    out.push(' ');
+                    out.push_str(op);
+                    if *has_bind {
+                        out.push(' ');
+                        match kind {
+                            DatabaseKind::Postgres => {
+                                let _ = write!(out, "${}", *param_idx);
+                                *param_idx += 1;
+                            }
+                            DatabaseKind::Mssql => {
+                                let _ = write!(out, "@p{}", *param_idx);
+                                *param_idx += 1;
+                            }
+                            _ => out.push('?'),
+                        }
+                    }
+                }
+                WhereNode::Group { nodes: inner, .. } => {
+                    out.push('(');
+                    Self::write_nodes(inner, out, kind, param_idx);
+                    out.push(')');
+                }
+            }
+        }
+    }
+
+    /// Bangun SQL langsung ke satu `String` buffer dengan placeholder native (`$1` atau `?`).
+    pub fn to_sql(&self) -> String {
+        self.build_select_sql(T::select_clause(self.pool.kind))
+    }
+
+    fn build_select_sql(&self, select_cols: &str) -> String {
+        let mut sql = String::with_capacity(128);
+        sql.push_str("SELECT ");
+        sql.push_str(select_cols);
+        sql.push_str(" FROM ");
+        sql.push_str(T::TABLE);
+
+        let mut param_idx = 1usize;
+        let has_nodes = !self.nodes.is_empty();
+        let soft_clause = if T::HAS_SOFT_DELETES {
+            if self.only_trashed {
+                Some("deleted_at IS NOT NULL")
+            } else if !self.with_trashed {
+                Some("deleted_at IS NULL")
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if has_nodes || soft_clause.is_some() {
+            sql.push_str(" WHERE ");
+            if has_nodes {
+                if soft_clause.is_some() {
+                    sql.push('(');
+                    Self::write_nodes(&self.nodes, &mut sql, self.pool.kind, &mut param_idx);
+                    sql.push(')');
+                } else {
+                    Self::write_nodes(&self.nodes, &mut sql, self.pool.kind, &mut param_idx);
+                }
+            }
+            if let Some(sc) = soft_clause {
+                if has_nodes {
+                    sql.push_str(" AND ");
+                }
+                sql.push_str(sc);
+            }
+        }
+
+        if let Some((col, dir)) = self.order_by {
+            sql.push_str(" ORDER BY ");
+            sql.push_str(col);
+            sql.push(' ');
+            sql.push_str(dir);
+        }
+        if let Some(lim) = self.limit {
+            let _ = write!(sql, " LIMIT {}", lim);
+        }
+        if let Some(off) = self.offset {
+            let _ = write!(sql, " OFFSET {}", off);
+        }
+        sql
+    }
+
+    /// Eksekusi query secara native pada `SqlitePool` / `PgPool` / `MySqlPool` dengan positional decode.
+    pub async fn get(self) -> Result<Vec<T>, sqlx::Error> {
+        let sql = self.to_sql();
+
+        #[cfg(feature = "sqlite")]
+        if self.pool.kind == DatabaseKind::Sqlite {
+            if let Some(ref sqlite) = self.pool.sqlite_pool {
+                use futures::TryStreamExt;
+                let mut args = sqlx::sqlite::SqliteArguments::default();
+                for b in &self.binds {
+                    bind_sqlite(&mut args, b);
+                }
+                let mut rows = Vec::with_capacity(self.limit.unwrap_or(16));
+                let mut stream = sqlx::query_with(&sql, args).fetch(sqlite);
+                while let Some(row) = stream.try_next().await? {
+                    rows.push(T::from_sqlite_row(&row)?);
+                }
+                return Ok(rows);
+            }
+        }
+
+        #[cfg(feature = "postgres")]
+        if self.pool.kind == DatabaseKind::Postgres {
+            if let Some(ref pg) = self.pool.pg_pool {
+                use futures::TryStreamExt;
+                let mut args = sqlx::postgres::PgArguments::default();
+                for b in &self.binds {
+                    bind_pg(&mut args, b);
+                }
+                let mut rows = Vec::with_capacity(self.limit.unwrap_or(16));
+                let mut stream = sqlx::query_with(&sql, args).fetch(pg);
+                while let Some(row) = stream.try_next().await? {
+                    rows.push(T::from_pg_row(&row)?);
+                }
+                return Ok(rows);
+            }
+        }
+
+        #[cfg(feature = "mysql")]
+        if self.pool.kind == DatabaseKind::MySql {
+            if let Some(ref mysql) = self.pool.mysql_pool {
+                use futures::TryStreamExt;
+                let mut args = sqlx::mysql::MySqlArguments::default();
+                for b in &self.binds {
+                    bind_mysql(&mut args, b);
+                }
+                let mut rows = Vec::with_capacity(self.limit.unwrap_or(16));
+                let mut stream = sqlx::query_with(&sql, args).fetch(mysql);
+                while let Some(row) = stream.try_next().await? {
+                    rows.push(T::from_mysql_row(&row)?);
+                }
+                return Ok(rows);
+            }
+        }
+
+        // Fallback sqlx::Any
+        let mut args = sqlx::any::AnyArguments::default();
+        for b in &self.binds {
+            bind_any(&mut args, b);
+        }
+        sqlx::query_as_with::<sqlx::Any, T, _>(&sql, args)
+            .fetch_all(&self.pool.pool)
+            .await
+    }
+
+    /// Ambil satu baris pertama secara native.
+    pub async fn first(mut self) -> Result<Option<T>, sqlx::Error> {
+        self.limit = Some(1);
+        let mut items = self.get().await?;
+        Ok(items.pop())
+    }
+
+    /// Hitung jumlah baris secara native (`SELECT COUNT(*)`).
+    pub async fn count(mut self) -> Result<i64, sqlx::Error> {
+        self.order_by = None;
+        self.limit = None;
+        self.offset = None;
+        let sql = self.build_select_sql("COUNT(*)");
+
+        #[cfg(feature = "sqlite")]
+        if self.pool.kind == DatabaseKind::Sqlite {
+            if let Some(ref sqlite) = self.pool.sqlite_pool {
+                let mut args = sqlx::sqlite::SqliteArguments::default();
+                for b in &self.binds {
+                    bind_sqlite(&mut args, b);
+                }
+                return sqlx::query_scalar_with(&sql, args)
+                    .fetch_one(sqlite)
+                    .await;
+            }
+        }
+
+        #[cfg(feature = "postgres")]
+        if self.pool.kind == DatabaseKind::Postgres {
+            if let Some(ref pg) = self.pool.pg_pool {
+                let mut args = sqlx::postgres::PgArguments::default();
+                for b in &self.binds {
+                    bind_pg(&mut args, b);
+                }
+                return sqlx::query_scalar_with(&sql, args).fetch_one(pg).await;
+            }
+        }
+
+        #[cfg(feature = "mysql")]
+        if self.pool.kind == DatabaseKind::MySql {
+            if let Some(ref mysql) = self.pool.mysql_pool {
+                let mut args = sqlx::mysql::MySqlArguments::default();
+                for b in &self.binds {
+                    bind_mysql(&mut args, b);
+                }
+                return sqlx::query_scalar_with(&sql, args)
+                    .fetch_one(mysql)
+                    .await;
+            }
+        }
+
+        let mut args = sqlx::any::AnyArguments::default();
+        for b in &self.binds {
+            bind_any(&mut args, b);
+        }
+        sqlx::query_scalar_with(&sql, args)
+            .fetch_one(&self.pool.pool)
+            .await
+    }
+
+    /// Keyset chunking (`WHERE id > last_id ORDER BY id ASC LIMIT chunk_size`) —
+    /// memori tetap konstan dan bebas degradasi `OFFSET` pada tabel jutaan baris.
+    pub async fn chunk_by_id<F, Fut>(
+        self,
+        chunk_size: usize,
+        mut callback: F,
+    ) -> Result<(), sqlx::Error>
+    where
+        F: FnMut(Vec<T>) -> Fut,
+        Fut: std::future::Future<Output = Result<(), sqlx::Error>>,
+    {
+        let chunk_size = chunk_size.max(1);
+        let mut last_id: i64 = 0;
+
+        loop {
+            let mut batch_nodes = self.nodes.clone();
+            batch_nodes.push(WhereNode::Cond {
+                join: JoinOp::And,
+                column: "id",
+                op: ">",
+                has_bind: true,
+            });
+            let mut batch_binds = self.binds.clone();
+            batch_binds.push(NativeBind::I64(last_id));
+
+            let batch_q = NativeQueryBuilder::<T> {
+                pool: self.pool,
+                nodes: batch_nodes,
+                binds: batch_binds,
+                order_by: Some(("id", "ASC")),
+                limit: Some(chunk_size),
+                offset: None,
+                with_trashed: self.with_trashed,
+                only_trashed: self.only_trashed,
+                _marker: PhantomData,
+            };
+
+            let items = batch_q.get().await?;
+            if items.is_empty() {
+                break;
+            }
+            let count = items.len();
+            if let Some(last) = items.last() {
+                last_id = last.primary_key();
+            }
+            callback(items).await?;
+            if count < chunk_size {
+                break;
+            }
+        }
+
+        Ok(())
+    }
+}
+
+/// Batched Eager Loading (1 `WHERE fk IN (...)` query per batch 500 keys) untuk relasi `has_many`.
+/// Mengeliminasi N+1 query menjadi `1 + 1` query!
+pub async fn batch_load_has_many<P, C, K, FParentKey, FChildFk, FAttach>(
+    pool: &DatabasePool,
+    parents: &mut [P],
+    foreign_key: &'static str,
+    parent_key: FParentKey,
+    child_fk: FChildFk,
+    mut attach: FAttach,
+) -> Result<(), sqlx::Error>
+where
+    C: Model,
+    K: Eq + Hash + Copy + Into<i64>,
+    FParentKey: Fn(&P) -> K,
+    FChildFk: Fn(&C) -> K,
+    FAttach: FnMut(&mut P, Vec<C>),
+{
+    if parents.is_empty() {
+        return Ok(());
+    }
+
+    let mut seen = HashSet::with_capacity(parents.len());
+    let mut keys: Vec<i64> = Vec::with_capacity(parents.len());
+    for p in parents.iter() {
+        let k = parent_key(p).into();
+        if seen.insert(k) {
+            keys.push(k);
+        }
+    }
+
+    let mut grouped: HashMap<i64, Vec<C>> = HashMap::with_capacity(keys.len());
+    for chunk in keys.chunks(500) {
+        let children = fetch_where_in_i64::<C>(pool, foreign_key, chunk).await?;
+        for c in children {
+            let fk = child_fk(&c).into();
+            grouped.entry(fk).or_default().push(c);
+        }
+    }
+
+    for p in parents.iter_mut() {
+        let k = parent_key(p).into();
+        let list = grouped.remove(&k).unwrap_or_default();
+        attach(p, list);
+    }
+    Ok(())
+}
+
+/// Batched Eager Loading untuk relasi `belongs_to` (1 `WHERE pk IN (...)` query per batch 500 keys).
+pub async fn batch_load_belongs_to<P, R, FChildFk, FRelatedPk, FAttach>(
+    pool: &DatabasePool,
+    children: &mut [P],
+    related_pk_col: &'static str,
+    child_fk: FChildFk,
+    related_pk: FRelatedPk,
+    mut attach: FAttach,
+) -> Result<(), sqlx::Error>
+where
+    R: Model + Clone,
+    FChildFk: Fn(&P) -> i64,
+    FRelatedPk: Fn(&R) -> i64,
+    FAttach: FnMut(&mut P, Option<R>),
+{
+    if children.is_empty() {
+        return Ok(());
+    }
+
+    let mut seen = HashSet::with_capacity(children.len());
+    let mut keys: Vec<i64> = Vec::with_capacity(children.len());
+    for c in children.iter() {
+        let fk = child_fk(c);
+        if fk > 0 && seen.insert(fk) {
+            keys.push(fk);
+        }
+    }
+    if keys.is_empty() {
+        return Ok(());
+    }
+
+    let mut map: HashMap<i64, R> = HashMap::with_capacity(keys.len());
+    for chunk in keys.chunks(500) {
+        let related = fetch_where_in_i64::<R>(pool, related_pk_col, chunk).await?;
+        for r in related {
+            map.insert(related_pk(&r), r);
+        }
+    }
+
+    for c in children.iter_mut() {
+        let fk = child_fk(c);
+        attach(c, map.get(&fk).cloned());
+    }
+    Ok(())
+}
+
+async fn fetch_where_in_i64<M: Model>(
+    pool: &DatabasePool,
+    column: &str,
+    ids: &[i64],
+) -> Result<Vec<M>, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !column
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return Err(sqlx::Error::Protocol(
+            format!("Invalid column identifier in batch_load: '{}'", column).into(),
+        ));
+    }
+
+    let mut sql = String::with_capacity(96 + ids.len() * 3);
+    sql.push_str("SELECT ");
+    sql.push_str(M::select_clause(pool.kind));
+    sql.push_str(" FROM ");
+    sql.push_str(M::TABLE);
+    sql.push_str(" WHERE ");
+    sql.push_str(column);
+    sql.push_str(" IN (");
+    for i in 0..ids.len() {
+        if i > 0 {
+            sql.push_str(", ");
+        }
+        match pool.kind {
+            DatabaseKind::Postgres => {
+                let _ = write!(sql, "${}", i + 1);
+            }
+            DatabaseKind::Mssql => {
+                let _ = write!(sql, "@p{}", i + 1);
+            }
+            _ => sql.push('?'),
+        }
+    }
+    sql.push(')');
+    if M::HAS_SOFT_DELETES {
+        sql.push_str(" AND deleted_at IS NULL");
+    }
+
+    #[cfg(feature = "sqlite")]
+    if pool.kind == DatabaseKind::Sqlite {
+        if let Some(ref sqlite) = pool.sqlite_pool {
+            let mut args = sqlx::sqlite::SqliteArguments::default();
+            for &id in ids {
+                let _ = args.add(id);
+            }
+            return sqlx::query_with(&sql, args)
+                .try_map(|row: sqlx::sqlite::SqliteRow| M::from_sqlite_row(&row))
+                .fetch_all(sqlite)
+                .await;
+        }
+    }
+
+    #[cfg(feature = "postgres")]
+    if pool.kind == DatabaseKind::Postgres {
+        if let Some(ref pg) = pool.pg_pool {
+            let mut args = sqlx::postgres::PgArguments::default();
+            for &id in ids {
+                let _ = args.add(id);
+            }
+            return sqlx::query_with(&sql, args)
+                .try_map(|row: sqlx::postgres::PgRow| M::from_pg_row(&row))
+                .fetch_all(pg)
+                .await;
+        }
+    }
+
+    #[cfg(feature = "mysql")]
+    if pool.kind == DatabaseKind::MySql {
+        if let Some(ref mysql) = pool.mysql_pool {
+            let mut args = sqlx::mysql::MySqlArguments::default();
+            for &id in ids {
+                let _ = args.add(id);
+            }
+            return sqlx::query_with(&sql, args)
+                .try_map(|row: sqlx::mysql::MySqlRow| M::from_mysql_row(&row))
+                .fetch_all(mysql)
+                .await;
+        }
+    }
+
+    let mut args = sqlx::any::AnyArguments::default();
+    for &id in ids {
+        let _ = args.add(id);
+    }
+    sqlx::query_as_with::<sqlx::Any, M, _>(&sql, args)
+        .fetch_all(&pool.pool)
+        .await
+}
+
+#[cfg(feature = "sqlite")]
+fn bind_sqlite<'a>(args: &mut sqlx::sqlite::SqliteArguments<'a>, b: &NativeBind<'a>) {
+    match b {
+        NativeBind::Null => {
+            let _ = args.add(Option::<i64>::None);
+        }
+        NativeBind::Bool(v) => {
+            let _ = args.add(*v);
+        }
+        NativeBind::I32(v) => {
+            let _ = args.add(*v);
+        }
+        NativeBind::I64(v) => {
+            let _ = args.add(*v);
+        }
+        NativeBind::F64(v) => {
+            let _ = args.add(*v);
+        }
+        NativeBind::Str(v) => {
+            let _ = args.add(*v);
+        }
+        NativeBind::String(v) => {
+            let _ = args.add(v.clone());
+        }
+        NativeBind::Bytes(v) => {
+            let _ = args.add(*v);
+        }
+    }
+}
+
+#[cfg(feature = "postgres")]
+fn bind_pg<'a>(args: &mut sqlx::postgres::PgArguments, b: &NativeBind<'a>) {
+    match b {
+        NativeBind::Null => {
+            let _ = args.add(Option::<i64>::None);
+        }
+        NativeBind::Bool(v) => {
+            let _ = args.add(*v);
+        }
+        NativeBind::I32(v) => {
+            let _ = args.add(*v);
+        }
+        NativeBind::I64(v) => {
+            let _ = args.add(*v);
+        }
+        NativeBind::F64(v) => {
+            let _ = args.add(*v);
+        }
+        NativeBind::Str(v) => {
+            let _ = args.add(v.to_string());
+        }
+        NativeBind::String(v) => {
+            let _ = args.add(v.clone());
+        }
+        NativeBind::Bytes(v) => {
+            let _ = args.add(v.to_vec());
+        }
+    }
+}
+
+#[cfg(feature = "mysql")]
+fn bind_mysql<'a>(args: &mut sqlx::mysql::MySqlArguments, b: &NativeBind<'a>) {
+    match b {
+        NativeBind::Null => {
+            let _ = args.add(Option::<i64>::None);
+        }
+        NativeBind::Bool(v) => {
+            let _ = args.add(*v);
+        }
+        NativeBind::I32(v) => {
+            let _ = args.add(*v);
+        }
+        NativeBind::I64(v) => {
+            let _ = args.add(*v);
+        }
+        NativeBind::F64(v) => {
+            let _ = args.add(*v);
+        }
+        NativeBind::Str(v) => {
+            let _ = args.add(v.to_string());
+        }
+        NativeBind::String(v) => {
+            let _ = args.add(v.clone());
+        }
+        NativeBind::Bytes(v) => {
+            let _ = args.add(v.to_vec());
+        }
+    }
+}
+
+fn bind_any<'a>(args: &mut sqlx::any::AnyArguments<'a>, b: &NativeBind<'a>) {
+    match b {
+        NativeBind::Null => {
+            let _ = args.add(Option::<i64>::None);
+        }
+        NativeBind::Bool(v) => {
+            let _ = args.add(*v);
+        }
+        NativeBind::I32(v) => {
+            let _ = args.add(*v);
+        }
+        NativeBind::I64(v) => {
+            let _ = args.add(*v);
+        }
+        NativeBind::F64(v) => {
+            let _ = args.add(*v);
+        }
+        NativeBind::Str(v) => {
+            let _ = args.add(*v);
+        }
+        NativeBind::String(v) => {
+            let _ = args.add(v.clone());
+        }
+        NativeBind::Bytes(v) => {
+            let _ = args.add(*v);
+        }
+    }
+}
