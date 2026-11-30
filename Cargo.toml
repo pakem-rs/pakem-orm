@@ -38,6 +38,23 @@ bb8 = { version = "0.9", optional = true }
 bb8-tiberius = { version = "0.16", optional = true }
 tokio-util = { version = "0.7", features = ["compat"], optional = true }
 
+[dev-dependencies]
+criterion = { version = "0.5", features = ["async_tokio", "html_reports"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+diesel = { version = "2", features = ["sqlite", "r2d2", "postgres_backend"] }
+diesel-async = { version = "0.5", features = ["postgres", "deadpool"] }
+rand = "0.8"
+tempfile = "3"
+
+[[bench]]
+name = "orm_bench"
+harness = false
+
+[[bench]]
+name = "pg_bench"
+harness = false
+required-features = ["postgres"]
+
 [features]
 default = ["sqlite"]
 all = ["sqlite", "postgres", "mysql", "mssql"]
@@ -45,3 +62,9 @@ sqlite = ["sqlx/sqlite"]
 postgres = ["sqlx/postgres"]
 mysql = ["sqlx/mysql"]
 mssql = ["dep:tiberius", "dep:bb8", "dep:bb8-tiberius", "dep:tokio-util"]
+
+[profile.bench]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = false

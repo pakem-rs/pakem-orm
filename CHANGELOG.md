@@ -6,6 +6,12 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [Unreleased]
+
+### ⚡ Benchmark Suite
+- Menambahkan benchmark Criterion SQLite di `benches/orm_bench.rs` (`pakem-orm`, `pakem-native`, `sqlx-raw`, `diesel` sync `r2d2`).
+- Menambahkan benchmark Criterion PostgreSQL async di `benches/pg_bench.rs` (`pakem-orm`, `pakem-native`, `sqlx-raw`, `diesel-async` + `deadpool`) dengan fitur `postgres`.
+
 ## [0.1.0] - 2026-11-30
 
 ### 🚀 Ekstraksi ORM Core Mandiri (Bebas Web Framework)
