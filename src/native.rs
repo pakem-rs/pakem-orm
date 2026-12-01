@@ -771,6 +771,29 @@ async fn fetch_where_in_i64<M: Model>(
         ));
     }
 
+    #[cfg(feature = "postgres")]
+    if pool.kind == DatabaseKind::Postgres {
+        if let Some(ref pg) = pool.pg_pool {
+            let mut pg_sql = String::with_capacity(96);
+            pg_sql.push_str("SELECT ");
+            pg_sql.push_str(M::select_clause(DatabaseKind::Postgres));
+            pg_sql.push_str(" FROM ");
+            pg_sql.push_str(M::TABLE);
+            pg_sql.push_str(" WHERE ");
+            pg_sql.push_str(column);
+            pg_sql.push_str(" = ANY($1)");
+            if M::HAS_SOFT_DELETES {
+                pg_sql.push_str(" AND deleted_at IS NULL");
+            }
+            let mut args = sqlx::postgres::PgArguments::default();
+            let _ = args.add(ids);
+            return sqlx::query_with(&pg_sql, args)
+                .try_map(|row: sqlx::postgres::PgRow| M::from_pg_row(&row))
+                .fetch_all(pg)
+                .await;
+        }
+    }
+
     let mut sql = String::with_capacity(96 + ids.len() * 3);
     sql.push_str("SELECT ");
     sql.push_str(M::select_clause(pool.kind));

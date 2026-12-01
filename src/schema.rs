@@ -55,48 +55,41 @@ impl Blueprint {
         }
     }
 
+    fn push_column(&mut self, col: ColumnDefinition) -> &mut ColumnDefinition {
+        let idx = self.columns.len();
+        self.columns.push(col);
+        &mut self.columns[idx]
+    }
+
     pub fn id(&mut self) -> &mut ColumnDefinition {
         let mut col = ColumnDefinition::new("id", ColumnType::Id);
         col.primary_key = true;
         col.auto_increment = true;
-        self.columns.push(col);
-        self.columns.last_mut().unwrap()
+        self.push_column(col)
     }
 
     pub fn string(&mut self, name: &str, length: Option<usize>) -> &mut ColumnDefinition {
-        let col = ColumnDefinition::new(name, ColumnType::String(length));
-        self.columns.push(col);
-        self.columns.last_mut().unwrap()
+        self.push_column(ColumnDefinition::new(name, ColumnType::String(length)))
     }
 
     pub fn integer(&mut self, name: &str) -> &mut ColumnDefinition {
-        let col = ColumnDefinition::new(name, ColumnType::Integer);
-        self.columns.push(col);
-        self.columns.last_mut().unwrap()
+        self.push_column(ColumnDefinition::new(name, ColumnType::Integer))
     }
 
     pub fn big_integer(&mut self, name: &str) -> &mut ColumnDefinition {
-        let col = ColumnDefinition::new(name, ColumnType::BigInteger);
-        self.columns.push(col);
-        self.columns.last_mut().unwrap()
+        self.push_column(ColumnDefinition::new(name, ColumnType::BigInteger))
     }
 
     pub fn text(&mut self, name: &str) -> &mut ColumnDefinition {
-        let col = ColumnDefinition::new(name, ColumnType::Text);
-        self.columns.push(col);
-        self.columns.last_mut().unwrap()
+        self.push_column(ColumnDefinition::new(name, ColumnType::Text))
     }
 
     pub fn boolean(&mut self, name: &str) -> &mut ColumnDefinition {
-        let col = ColumnDefinition::new(name, ColumnType::Boolean);
-        self.columns.push(col);
-        self.columns.last_mut().unwrap()
+        self.push_column(ColumnDefinition::new(name, ColumnType::Boolean))
     }
 
     pub fn timestamp(&mut self, name: &str) -> &mut ColumnDefinition {
-        let col = ColumnDefinition::new(name, ColumnType::Timestamp);
-        self.columns.push(col);
-        self.columns.last_mut().unwrap()
+        self.push_column(ColumnDefinition::new(name, ColumnType::Timestamp))
     }
 
     pub fn timestamps(&mut self) {

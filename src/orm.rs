@@ -537,10 +537,26 @@ where
         self
     }
 
-    /// Tambahkan klausa WHERE mentah (Laravel: whereRaw)
+    /// Tambahkan klausa WHERE mentah (Laravel: `whereRaw`).
+    ///
+    /// # Keamanan
+    /// Jangan pernah memasukkan input pengguna langsung ke `raw_sql`!
+    /// Gunakan [`Self::where_raw_bind`] untuk klausa mentah yang membutuhkan parameter.
     pub fn where_raw(mut self, raw_sql: &str) -> Self {
         let prefix = if self.wheres.is_empty() { "" } else { "AND " };
         self.wheres.push(format!("{}{}", prefix, raw_sql));
+        self
+    }
+
+    /// Tambahkan klausa WHERE mentah dengan 1 parameter binding aman (`?`),
+    /// mencegah SQL Injection dibanding menyisipkan nilai langsung ke string SQL.
+    pub fn where_raw_bind<V>(mut self, raw_sql: &str, value: V) -> Self
+    where
+        V: 'a + Send + sqlx::Encode<'a, sqlx::Any> + sqlx::Type<sqlx::Any>,
+    {
+        let prefix = if self.wheres.is_empty() { "" } else { "AND " };
+        self.wheres.push(format!("{}{}", prefix, raw_sql));
+        let _ = self.args.add(value);
         self
     }
 

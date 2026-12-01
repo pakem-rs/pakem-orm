@@ -1,7 +1,18 @@
 use crate::connection::DatabaseKind;
 use regex::Regex;
 use sqlx::{Any, Pool};
-use std::{fs, path::Path};
+use std::{fs, path::Path, sync::LazyLock};
+
+static RE_AUTOINC: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)INTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT").expect("valid autoinc regex")
+});
+static RE_DATETIME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)DATETIME\s+DEFAULT\s+CURRENT_TIMESTAMP").expect("valid datetime regex")
+});
+static RE_CREATE_TABLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-zA-Z0-9_]+)")
+        .expect("valid create table regex")
+});
 
 /// Jalankan semua file migrasi dari direktori `database/migrations/`
 /// secara berurutan. Mendukung multi-database (SQLite, MySQL, Postgres).
@@ -89,17 +100,12 @@ pub async fn run_migrations(pool: &Pool<Any>, kind: DatabaseKind) -> Result<(), 
     }
 
     let mut files: Vec<_> = fs::read_dir(migration_dir)
-        .expect("Gagal baca direktori migrations")
+        .map_err(sqlx::Error::Io)?
         .filter_map(|e| e.ok())
         .filter(|e| e.path().extension().map(|x| x == "sql").unwrap_or(false))
         .collect();
 
     files.sort_by_key(|e| e.file_name());
-
-    // Siapkan Regex untuk pembersihan spasi dan replacement
-    // Case-insensitive replacement untuk AUTOINCREMENT
-    let re_autoinc = Regex::new(r"(?i)INTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT").unwrap();
-    let re_datetime = Regex::new(r"(?i)DATETIME\s+DEFAULT\s+CURRENT_TIMESTAMP").unwrap();
 
     for entry in files {
         let name = entry.file_name().to_string_lossy().to_string();
@@ -108,16 +114,15 @@ pub async fn run_migrations(pool: &Pool<Any>, kind: DatabaseKind) -> Result<(), 
             continue;
         }
 
-        let mut sql =
-            fs::read_to_string(entry.path()).expect(&format!("Gagal baca file: {}", name));
+        let mut sql = fs::read_to_string(entry.path()).map_err(sqlx::Error::Io)?;
 
         // Auto-fix syntax untuk multi-database compatibility
         match kind {
             DatabaseKind::MySql => {
-                sql = re_autoinc
+                sql = RE_AUTOINC
                     .replace_all(&sql, "INT AUTO_INCREMENT PRIMARY KEY")
                     .to_string();
-                sql = re_datetime
+                sql = RE_DATETIME
                     .replace_all(&sql, "DATETIME DEFAULT CURRENT_TIMESTAMP")
                     .to_string();
 
@@ -137,10 +142,10 @@ pub async fn run_migrations(pool: &Pool<Any>, kind: DatabaseKind) -> Result<(), 
                 }
             }
             DatabaseKind::Postgres => {
-                sql = re_autoinc
+                sql = RE_AUTOINC
                     .replace_all(&sql, "SERIAL PRIMARY KEY")
                     .to_string();
-                sql = re_datetime
+                sql = RE_DATETIME
                     .replace_all(&sql, "TIMESTAMP DEFAULT CURRENT_TIMESTAMP")
                     .to_string();
                 if sql.contains("UNIQUE") {
@@ -148,10 +153,10 @@ pub async fn run_migrations(pool: &Pool<Any>, kind: DatabaseKind) -> Result<(), 
                 }
             }
             DatabaseKind::Mssql => {
-                sql = re_autoinc
+                sql = RE_AUTOINC
                     .replace_all(&sql, "INT IDENTITY(1,1) PRIMARY KEY")
                     .to_string();
-                sql = re_datetime
+                sql = RE_DATETIME
                     .replace_all(&sql, "DATETIME2 DEFAULT CURRENT_TIMESTAMP")
                     .to_string();
                 if sql.contains("TEXT NOT NULL") {
@@ -246,7 +251,7 @@ pub async fn migrate_status(pool: &Pool<Any>) -> Result<(), sqlx::Error> {
     }
 
     let mut files: Vec<_> = fs::read_dir(migration_dir)
-        .expect("Gagal baca direktori migrations")
+        .map_err(sqlx::Error::Io)?
         .filter_map(|e| e.ok())
         .filter(|e| e.path().extension().map(|x| x == "sql").unwrap_or(false))
         .collect();
@@ -307,11 +312,9 @@ pub async fn migrate_rollback(pool: &Pool<Any>) -> Result<(), sqlx::Error> {
         return Ok(());
     }
 
-    let sql = fs::read_to_string(file_path).expect("Gagal baca file migrasi");
+    let sql = fs::read_to_string(file_path).map_err(sqlx::Error::Io)?;
 
-    let re_create =
-        Regex::new(r"(?i)CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-zA-Z0-9_]+)").unwrap();
-    if let Some(caps) = re_create.captures(&sql) {
+    if let Some(caps) = RE_CREATE_TABLE.captures(&sql) {
         let table_name = &caps[1];
         let drop_sql = format!("DROP TABLE IF EXISTS {}", table_name);
         println!("💥 Menghapus tabel: {}", table_name);
