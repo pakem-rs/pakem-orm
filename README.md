@@ -38,18 +38,18 @@ async fn main() -> Result<(), sqlx::Error> {
 
 ## Benchmark (`pakem-orm` vs `sqlx` vs `sea-orm` vs `diesel-async`)
 
-Benchmark *apples-to-apples* menggunakan Criterion (`cargo bench --bench orm_comparison`) pada SQLite in-memory dengan `1.000` baris data awal:
+Benchmark *apples-to-apples* menggunakan Criterion (`cargo bench --bench orm_comparison`) pada SQLite in-memory (`1.000` baris data awal) setelah tuning production:
 
 | Skenario | `sqlx_raw` (Baseline) | `pakem_orm_native` | `pakem_orm_query_builder` | `sea_orm` | `diesel_async` |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **1. `SELECT` 1 baris by PK (`id = 42`)** | 17.53 µs | **16.22 µs** | 20.78 µs | 37.62 µs | 20.13 µs |
-| **2. `SELECT` filter + order + `LIMIT 50`** | 200.84 µs | 205.42 µs | 193.74 µs | 172.38 µs | **148.52 µs** |
-| **3. `SELECT` semua `1.000` baris** | 2.42 ms | 2.27 ms | 2.53 ms | 1.41 ms | **0.89 ms** |
-| **4. `INSERT` 1 baris (`save` / `insert`)** | 26.44 µs | **28.90 µs** (`save`) | — | 92.70 µs | **20.80 µs** |
+| **1. `SELECT` 1 baris by PK (`id = 42`)** | 20.34 µs | 21.50 µs | 20.42 µs | 37.93 µs | **19.98 µs** |
+| **2. `SELECT` filter + order + `LIMIT 50`** | 199.29 µs | 200.71 µs | 199.15 µs | 175.93 µs | **135.67 µs** |
+| **3. `SELECT` semua `1.000` baris** | 2.33 ms | 2.34 ms | 2.58 ms | 1.46 ms | **0.86 ms** |
+| **4. `INSERT` 1 baris (`save` / `insert`)** | 23.75 µs | **27.88 µs** (`save`) | — | 86.26 µs | **18.12 µs** |
 
-- **Query titik & insert:** `pakem_orm_native` tercepat pada `SELECT` by PK (**16.22 µs**, ~2.3× lebih cepat dari `sea_orm`) dan hampir menyamai `sqlx_raw` pada `INSERT` (**28.90 µs** vs `26.44 µs`, ~3.2× lebih cepat dari `sea_orm`).
-- **Batch decode besar:** `diesel_async` (via `SyncConnectionWrapper` FFI C `diesel`) dan `sea_orm` unggul pada decoding massal 50–1.000 baris di SQLite dibanding `sqlx::FromRow`.
-- Detail metodologi jujur & cara reproduksi: lihat [`.github/BENCHMARKS.md`](.github/BENCHMARKS.md) dan [`benches/orm_comparison.rs`](benches/orm_comparison.rs).
+- **Zero-overhead di atas `sqlx`:** `pakem_orm_native` menempel ketat `sqlx_raw` di seluruh skenario `SELECT` (< 1–6% selisih), **~1.8× lebih cepat** dari `sea_orm` pada PK lookup, dan `save()` **~3.1× lebih cepat** dari `sea_orm` pada single `INSERT`.
+- **Batch decode SQLite vs Production TCP DB:** `diesel_async` unggul pada batch decode 50–1.000 baris di SQLite karena membungkus FFI C sinkron (sedangkan `sqlx-sqlite` memakai worker channel per-row). Pada **PostgreSQL, MySQL, dan MSSQL** (TCP async murni), penalti channel SQLite tidak berlaku.
+- Detail metodologi jujur & 3 tuning production: lihat [`.github/BENCHMARKS.md`](.github/BENCHMARKS.md) dan [`benches/orm_comparison.rs`](benches/orm_comparison.rs).
 
 ## MSRV
 

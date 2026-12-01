@@ -307,6 +307,11 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
     fn build_select_sql(&self, select_cols: &str) -> String {
         let mut sql = String::with_capacity(128);
         sql.push_str("SELECT ");
+        if self.pool.kind == DatabaseKind::Mssql && self.offset.is_none() {
+            if let Some(lim) = self.limit {
+                let _ = write!(sql, "TOP ({}) ", lim);
+            }
+        }
         sql.push_str(select_cols);
         sql.push_str(" FROM ");
         sql.push_str(T::TABLE);
@@ -350,67 +355,94 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
             sql.push(' ');
             sql.push_str(dir);
         }
-        if let Some(lim) = self.limit {
-            let _ = write!(sql, " LIMIT {}", lim);
-        }
-        if let Some(off) = self.offset {
-            let _ = write!(sql, " OFFSET {}", off);
+        if self.pool.kind == DatabaseKind::Mssql {
+            if let Some(off) = self.offset {
+                if self.order_by.is_none() {
+                    sql.push_str(" ORDER BY (SELECT NULL)");
+                }
+                let _ = write!(sql, " OFFSET {} ROWS", off);
+                if let Some(lim) = self.limit {
+                    let _ = write!(sql, " FETCH NEXT {} ROWS ONLY", lim);
+                }
+            }
+        } else {
+            if let Some(lim) = self.limit {
+                let _ = write!(sql, " LIMIT {}", lim);
+            }
+            if let Some(off) = self.offset {
+                let _ = write!(sql, " OFFSET {}", off);
+            }
         }
         sql
     }
 
-    /// Eksekusi query secara native pada `SqlitePool` / `PgPool` / `MySqlPool` dengan positional decode.
+    /// Eksekusi query secara native pada `SqlitePool` / `PgPool` / `MySqlPool` / `MSSQL` dengan positional/parameterized decode.
     pub async fn get(self) -> Result<Vec<T>, sqlx::Error> {
         let sql = self.to_sql();
 
         #[cfg(feature = "sqlite")]
         if self.pool.kind == DatabaseKind::Sqlite {
             if let Some(ref sqlite) = self.pool.sqlite_pool {
-                use futures::TryStreamExt;
                 let mut args = sqlx::sqlite::SqliteArguments::default();
                 for b in &self.binds {
                     bind_sqlite(&mut args, b);
                 }
-                let mut rows = Vec::with_capacity(self.limit.unwrap_or(16));
-                let mut stream = sqlx::query_with(&sql, args).fetch(sqlite);
-                while let Some(row) = stream.try_next().await? {
-                    rows.push(T::from_sqlite_row(&row)?);
-                }
-                return Ok(rows);
+                return sqlx::query_with(&sql, args)
+                    .try_map(|row| T::from_sqlite_row(&row))
+                    .fetch_all(sqlite)
+                    .await;
             }
         }
 
         #[cfg(feature = "postgres")]
         if self.pool.kind == DatabaseKind::Postgres {
             if let Some(ref pg) = self.pool.pg_pool {
-                use futures::TryStreamExt;
                 let mut args = sqlx::postgres::PgArguments::default();
                 for b in &self.binds {
                     bind_pg(&mut args, b);
                 }
-                let mut rows = Vec::with_capacity(self.limit.unwrap_or(16));
-                let mut stream = sqlx::query_with(&sql, args).fetch(pg);
-                while let Some(row) = stream.try_next().await? {
-                    rows.push(T::from_pg_row(&row)?);
-                }
-                return Ok(rows);
+                return sqlx::query_with(&sql, args)
+                    .try_map(|row| T::from_pg_row(&row))
+                    .fetch_all(pg)
+                    .await;
             }
         }
 
         #[cfg(feature = "mysql")]
         if self.pool.kind == DatabaseKind::MySql {
             if let Some(ref mysql) = self.pool.mysql_pool {
-                use futures::TryStreamExt;
                 let mut args = sqlx::mysql::MySqlArguments::default();
                 for b in &self.binds {
                     bind_mysql(&mut args, b);
                 }
-                let mut rows = Vec::with_capacity(self.limit.unwrap_or(16));
-                let mut stream = sqlx::query_with(&sql, args).fetch(mysql);
-                while let Some(row) = stream.try_next().await? {
-                    rows.push(T::from_mysql_row(&row)?);
+                return sqlx::query_with(&sql, args)
+                    .try_map(|row| T::from_mysql_row(&row))
+                    .fetch_all(mysql)
+                    .await;
+            }
+        }
+
+        #[cfg(feature = "mssql")]
+        if self.pool.kind == DatabaseKind::Mssql {
+            if let Some(mssql_pool) = self.pool.mssql() {
+                let mut conn = mssql_pool.get().await.map_err(|e| {
+                    sqlx::Error::Configuration(format!("Gagal acquire koneksi MSSQL: {}", e).into())
+                })?;
+                let mut query = tiberius::Query::new(&sql);
+                for b in &self.binds {
+                    bind_mssql(&mut query, b);
                 }
-                return Ok(rows);
+                let stream = query.query(&mut *conn).await.map_err(|e| {
+                    sqlx::Error::Configuration(format!("MSSQL query error: {}", e).into())
+                })?;
+                let rows = stream.into_first_result().await.map_err(|e| {
+                    sqlx::Error::Configuration(format!("MSSQL stream error: {}", e).into())
+                })?;
+                let mut out = Vec::with_capacity(rows.len());
+                for r in &rows {
+                    out.push(crate::mssql_adapter::row_to_model::<T>(r)?);
+                }
+                return Ok(out);
             }
         }
 
@@ -424,11 +456,66 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
             .await
     }
 
-    /// Ambil satu baris pertama secara native.
+    /// Ambil satu baris pertama secara native tanpa alokasi `Vec` berlebih.
     pub async fn first(mut self) -> Result<Option<T>, sqlx::Error> {
         self.limit = Some(1);
-        let mut items = self.get().await?;
-        Ok(items.pop())
+        let sql = self.to_sql();
+
+        #[cfg(feature = "sqlite")]
+        if self.pool.kind == DatabaseKind::Sqlite {
+            if let Some(ref sqlite) = self.pool.sqlite_pool {
+                let mut args = sqlx::sqlite::SqliteArguments::default();
+                for b in &self.binds {
+                    bind_sqlite(&mut args, b);
+                }
+                return sqlx::query_with(&sql, args)
+                    .try_map(|row| T::from_sqlite_row(&row))
+                    .fetch_optional(sqlite)
+                    .await;
+            }
+        }
+
+        #[cfg(feature = "postgres")]
+        if self.pool.kind == DatabaseKind::Postgres {
+            if let Some(ref pg) = self.pool.pg_pool {
+                let mut args = sqlx::postgres::PgArguments::default();
+                for b in &self.binds {
+                    bind_pg(&mut args, b);
+                }
+                return sqlx::query_with(&sql, args)
+                    .try_map(|row| T::from_pg_row(&row))
+                    .fetch_optional(pg)
+                    .await;
+            }
+        }
+
+        #[cfg(feature = "mysql")]
+        if self.pool.kind == DatabaseKind::MySql {
+            if let Some(ref mysql) = self.pool.mysql_pool {
+                let mut args = sqlx::mysql::MySqlArguments::default();
+                for b in &self.binds {
+                    bind_mysql(&mut args, b);
+                }
+                return sqlx::query_with(&sql, args)
+                    .try_map(|row| T::from_mysql_row(&row))
+                    .fetch_optional(mysql)
+                    .await;
+            }
+        }
+
+        #[cfg(feature = "mssql")]
+        if self.pool.kind == DatabaseKind::Mssql {
+            let mut items = self.get().await?;
+            return Ok(items.pop());
+        }
+
+        let mut args = sqlx::any::AnyArguments::default();
+        for b in &self.binds {
+            bind_any(&mut args, b);
+        }
+        sqlx::query_as_with::<sqlx::Any, T, _>(&sql, args)
+            .fetch_optional(&self.pool.pool)
+            .await
     }
 
     /// Hitung jumlah baris secara native (`SELECT COUNT(*)`).
@@ -472,6 +559,35 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
                 return sqlx::query_scalar_with(&sql, args)
                     .fetch_one(mysql)
                     .await;
+            }
+        }
+
+        #[cfg(feature = "mssql")]
+        if self.pool.kind == DatabaseKind::Mssql {
+            if let Some(mssql_pool) = self.pool.mssql() {
+                let mut conn = mssql_pool.get().await.map_err(|e| {
+                    sqlx::Error::Configuration(format!("Gagal acquire koneksi MSSQL: {}", e).into())
+                })?;
+                let mut query = tiberius::Query::new(&sql);
+                for b in &self.binds {
+                    bind_mssql(&mut query, b);
+                }
+                let stream = query.query(&mut *conn).await.map_err(|e| {
+                    sqlx::Error::Configuration(format!("MSSQL count query error: {}", e).into())
+                })?;
+                let row = stream
+                    .into_row()
+                    .await
+                    .map_err(|e| sqlx::Error::Configuration(format!("MSSQL count row error: {}", e).into()))?;
+                let count = row
+                    .and_then(|r| {
+                        r.try_get::<i64, _>(0)
+                            .ok()
+                            .flatten()
+                            .or_else(|| r.try_get::<i32, _>(0).ok().flatten().map(|v| v as i64))
+                    })
+                    .unwrap_or(0);
+                return Ok(count);
             }
         }
 
@@ -843,5 +959,19 @@ fn bind_any<'a>(args: &mut sqlx::any::AnyArguments<'a>, b: &NativeBind<'a>) {
         NativeBind::Bytes(v) => {
             let _ = args.add(*v);
         }
+    }
+}
+
+#[cfg(feature = "mssql")]
+fn bind_mssql<'a>(query: &mut tiberius::Query<'a>, b: &'a NativeBind<'a>) {
+    match b {
+        NativeBind::Null => query.bind(Option::<i64>::None),
+        NativeBind::Bool(v) => query.bind(*v),
+        NativeBind::I32(v) => query.bind(*v),
+        NativeBind::I64(v) => query.bind(*v),
+        NativeBind::F64(v) => query.bind(*v),
+        NativeBind::Str(v) => query.bind(*v),
+        NativeBind::String(v) => query.bind(v.as_str()),
+        NativeBind::Bytes(v) => query.bind(*v),
     }
 }

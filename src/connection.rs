@@ -94,6 +94,18 @@ impl DatabasePool {
             normalized_url
         };
 
+        let max_conns: u32 = std::env::var("DB_MAX_CONNECTIONS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|&v| v > 0)
+            .unwrap_or(20);
+        #[allow(unused_variables)]
+        let min_conns: u32 = std::env::var("DB_MIN_CONNECTIONS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(2)
+            .min(max_conns);
+
         // Inisialisasi pool sqlx::Any (SQLite, Postgres, MySQL)
         let pool = if kind == DatabaseKind::Mssql {
             // sqlx::any tidak menyediakan driver internal untuk MSSQL di v0.8+.
@@ -105,28 +117,49 @@ impl DatabasePool {
                 .unwrap_or_else(|_| AnyPoolOptions::new().connect_lazy("sqlite::memory:").unwrap())
         } else {
             AnyPoolOptions::new()
-                .max_connections(5)
+                .max_connections(max_conns)
+                .acquire_timeout(std::time::Duration::from_secs(5))
+                .idle_timeout(std::time::Duration::from_secs(300))
                 .connect(&effective_url)
                 .await?
         };
 
         #[cfg(feature = "postgres")]
         let pg_pool = if kind == DatabaseKind::Postgres {
-            sqlx::PgPool::connect(&effective_url).await.ok()
+            sqlx::postgres::PgPoolOptions::new()
+                .max_connections(max_conns)
+                .min_connections(min_conns)
+                .acquire_timeout(std::time::Duration::from_secs(5))
+                .idle_timeout(std::time::Duration::from_secs(300))
+                .connect(&effective_url)
+                .await
+                .ok()
         } else {
             None
         };
 
         #[cfg(feature = "sqlite")]
         let sqlite_pool = if kind == DatabaseKind::Sqlite {
-            sqlx::SqlitePool::connect(&effective_url).await.ok()
+            sqlx::sqlite::SqlitePoolOptions::new()
+                .max_connections(if effective_url.contains(":memory:") { 1 } else { max_conns })
+                .acquire_timeout(std::time::Duration::from_secs(5))
+                .connect(&effective_url)
+                .await
+                .ok()
         } else {
             None
         };
 
         #[cfg(feature = "mysql")]
         let mysql_pool = if kind == DatabaseKind::MySql {
-            sqlx::MySqlPool::connect(&effective_url).await.ok()
+            sqlx::mysql::MySqlPoolOptions::new()
+                .max_connections(max_conns)
+                .min_connections(min_conns)
+                .acquire_timeout(std::time::Duration::from_secs(5))
+                .idle_timeout(std::time::Duration::from_secs(300))
+                .connect(&effective_url)
+                .await
+                .ok()
         } else {
             None
         };
