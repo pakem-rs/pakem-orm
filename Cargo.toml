@@ -1,6 +1,6 @@
 [package]
 name = "pakem-orm"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.85"
 description = "Standalone Eloquent-style async ORM for Rust with compile-time SQL, typed columns, and native SQLx pool execution"
@@ -33,6 +33,7 @@ rust_decimal = { version = "1", features = ["serde", "maths"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "macros", "any", "chrono", "uuid", "rust_decimal"] }
 
 # Optional MSSQL (Microsoft SQL Server) — Pure-Rust TDS Stack
+url = { version = "2", optional = true }
 tiberius = { version = "0.12", default-features = false, features = ["tds73", "rustls", "chrono", "rust_decimal"], optional = true }
 bb8 = { version = "0.9", optional = true }
 bb8-tiberius = { version = "0.16", optional = true }
@@ -44,4 +45,4 @@ all = ["sqlite", "postgres", "mysql", "mssql"]
 sqlite = ["sqlx/sqlite"]
 postgres = ["sqlx/postgres"]
 mysql = ["sqlx/mysql"]
-mssql = ["dep:tiberius", "dep:bb8", "dep:bb8-tiberius", "dep:tokio-util"]
+mssql = ["dep:url", "dep:tiberius", "dep:bb8", "dep:bb8-tiberius", "dep:tokio-util"]

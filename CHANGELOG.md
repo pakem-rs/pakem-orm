@@ -6,6 +6,13 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [0.1.1] - 2026-12-01
+
+### 🐛 Perbaikan Bug
+- Menambahkan dependensi `url = "2"` (opsional, aktif bersama fitur `mssql`) pada `Cargo.toml` untuk memperbaiki error kompilasi `E0433: cannot find module or crate 'url'` pada `ConnectionManager::url_to_jdbc` saat fitur `mssql` diaktifkan.
+
+---
+
 ## [0.1.0] - 2026-11-30
 
 ### 🚀 Ekstraksi ORM Core Mandiri (Bebas Web Framework)
