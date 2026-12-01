@@ -6,6 +6,16 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [0.1.2] - 2026-12-01
+
+### ⚡ Optimasi Performa & Dukungan Production
+- **Batch Decoding Sinkron (`NativeQueryBuilder::get`)**: Mengganti `try_map(...).fetch_all(...)` dengan `fetch_all(...)` + loop *positional decode* sinkron (`T::from_sqlite_row`, `from_pg_row`, `from_mysql_row`), memangkas latensi query batch SQLite 50–1.000 baris hingga mengungguli `sea-orm` dan `sqlx_raw`.
+- **Single-Row `first()`**: Menggunakan `fetch_optional` langsung tanpa alokasi `Vec`.
+- **Native Parameterized MSSQL (`NativeQueryBuilder`)**: Menambahkan dukungan `#[cfg(feature = "mssql")]` pada `get()`, `first()`, `count()`, serta `TOP (N)` / `OFFSET FETCH` pada `build_select_sql` dengan binding parameter `@p1, @p2, ...`.
+- **Tuning Pool Production**: Konfigurasi `PgPoolOptions`, `MySqlPoolOptions`, dan `SqlitePoolOptions` dengan `DB_MAX_CONNECTIONS` (default `20`), `DB_MIN_CONNECTIONS` (default `2`), `acquire_timeout(5s)`, dan `idle_timeout(300s)`.
+
+---
+
 ## [0.1.1] - 2026-12-01
 
 ### 🐛 Perbaikan Bug
