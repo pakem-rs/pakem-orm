@@ -387,10 +387,12 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
                 for b in &self.binds {
                     bind_sqlite(&mut args, b);
                 }
-                return sqlx::query_with(&sql, args)
-                    .try_map(|row| T::from_sqlite_row(&row))
-                    .fetch_all(sqlite)
-                    .await;
+                let raw_rows = sqlx::query_with(&sql, args).fetch_all(sqlite).await?;
+                let mut out = Vec::with_capacity(raw_rows.len());
+                for row in &raw_rows {
+                    out.push(T::from_sqlite_row(row)?);
+                }
+                return Ok(out);
             }
         }
 
@@ -401,10 +403,12 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
                 for b in &self.binds {
                     bind_pg(&mut args, b);
                 }
-                return sqlx::query_with(&sql, args)
-                    .try_map(|row| T::from_pg_row(&row))
-                    .fetch_all(pg)
-                    .await;
+                let raw_rows = sqlx::query_with(&sql, args).fetch_all(pg).await?;
+                let mut out = Vec::with_capacity(raw_rows.len());
+                for row in &raw_rows {
+                    out.push(T::from_pg_row(row)?);
+                }
+                return Ok(out);
             }
         }
 
@@ -415,10 +419,12 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
                 for b in &self.binds {
                     bind_mysql(&mut args, b);
                 }
-                return sqlx::query_with(&sql, args)
-                    .try_map(|row| T::from_mysql_row(&row))
-                    .fetch_all(mysql)
-                    .await;
+                let raw_rows = sqlx::query_with(&sql, args).fetch_all(mysql).await?;
+                let mut out = Vec::with_capacity(raw_rows.len());
+                for row in &raw_rows {
+                    out.push(T::from_mysql_row(row)?);
+                }
+                return Ok(out);
             }
         }
 

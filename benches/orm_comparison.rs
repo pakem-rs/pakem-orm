@@ -152,16 +152,24 @@ fn bench_orm_comparison(c: &mut Criterion) {
 
     const SEED_ROWS: i64 = 1000;
 
-    // 1. Pakem ORM + Raw SQLx pool (shared in-memory cache so AnyPool and SqlitePool see the same DB)
+    // 1. Pakem ORM Native + Raw SQLx pool (sqlite::memory:, max_connections=1 — apples-to-apples dengan SeaORM)
     let pakem_pool = rt.block_on(async {
-        let pool = DatabasePool::connect("sqlite:file:pakem_bench_mem?mode=memory&cache=shared")
+        let pool = DatabasePool::connect("sqlite::memory:").await.unwrap();
+        let sqlite = pool.sqlite_pool.as_ref().unwrap();
+        seed_sqlx(sqlite, SEED_ROWS).await;
+        pool
+    });
+    let raw_sqlite = pakem_pool.sqlite_pool.as_ref().unwrap().clone();
+
+    // 1b. Pakem ORM QueryBuilder pool (AnyPool + SqlitePool berbagi cache=shared)
+    let pakem_qb_pool = rt.block_on(async {
+        let pool = DatabasePool::connect("sqlite:file:pakem_qb_mem?mode=memory&cache=shared")
             .await
             .unwrap();
         let sqlite = pool.sqlite_pool.as_ref().unwrap();
         seed_sqlx(sqlite, SEED_ROWS).await;
         pool
     });
-    let raw_sqlite = pakem_pool.sqlite_pool.as_ref().unwrap().clone();
 
     // 2. SeaORM pool (wrapping its own SQLite in-memory pool)
     let sea_db = rt.block_on(async {
@@ -211,7 +219,7 @@ fn bench_orm_comparison(c: &mut Criterion) {
 
         group.bench_function("pakem_orm_query_builder", |b| {
             b.to_async(&rt).iter(|| async {
-                let row = BenchUser::query(&pakem_pool)
+                let row = BenchUser::query(&pakem_qb_pool)
                     .where_eq("id", 42i64)
                     .first()
                     .await
@@ -285,7 +293,7 @@ fn bench_orm_comparison(c: &mut Criterion) {
 
         group.bench_function("pakem_orm_query_builder", |b| {
             b.to_async(&rt).iter(|| async {
-                let rows = BenchUser::query(&pakem_pool)
+                let rows = BenchUser::query(&pakem_qb_pool)
                     .where_eq("is_active", 1i64)
                     .where_col(BenchUser::SCORE.gte(50i64))
                     .order_by("score", "DESC")
@@ -360,7 +368,7 @@ fn bench_orm_comparison(c: &mut Criterion) {
 
         group.bench_function("pakem_orm_query_builder", |b| {
             b.to_async(&rt).iter(|| async {
-                let rows = BenchUser::query(&pakem_pool).get().await.unwrap();
+                let rows = BenchUser::query(&pakem_qb_pool).get().await.unwrap();
                 black_box(rows);
             });
         });
