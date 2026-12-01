@@ -46,3 +46,13 @@ sqlite = ["sqlx/sqlite"]
 postgres = ["sqlx/postgres"]
 mysql = ["sqlx/mysql"]
 mssql = ["dep:url", "dep:tiberius", "dep:bb8", "dep:bb8-tiberius", "dep:tokio-util"]
+
+[dev-dependencies]
+criterion = { version = "0.5", features = ["async_tokio"] }
+diesel = { version = "2.2", features = ["sqlite"] }
+diesel-async = { version = "0.5", features = ["sqlite"] }
+sea-orm = { version = "1.1", features = ["sqlx-sqlite", "runtime-tokio-rustls", "macros"] }
+
+[[bench]]
+name = "orm_comparison"
+harness = false
