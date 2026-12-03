@@ -15,6 +15,10 @@ pub struct DatabasePool {
     pub kind: DatabaseKind,
     #[cfg(feature = "postgres")]
     pub pg_pool: Option<sqlx::PgPool>,
+    #[cfg(feature = "pg-fast")]
+    pub tokio_pg: Option<std::sync::Arc<tokio_postgres::Client>>,
+    #[cfg(feature = "pg-fast")]
+    pub tokio_pg_stmts: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, tokio_postgres::Statement>>>,
     #[cfg(feature = "sqlite")]
     pub sqlite_pool: Option<sqlx::SqlitePool>,
     #[cfg(feature = "mysql")]
@@ -30,6 +34,25 @@ impl DatabasePool {
     /// Escape hatch ke `sqlx::Pool<Any>` mentah untuk query kustom yang membutuhkan kontrol penuh.
     pub fn raw_pool(&self) -> &Pool<Any> {
         &self.pool
+    }
+
+    /// Siapkan atau ambil `tokio_postgres::Statement` dari statement cache (zero re-prepare).
+    #[cfg(feature = "pg-fast")]
+    pub async fn prepare_cached_pg(
+        &self,
+        client: &tokio_postgres::Client,
+        sql: &str,
+    ) -> Result<tokio_postgres::Statement, tokio_postgres::Error> {
+        if let Ok(guard) = self.tokio_pg_stmts.lock() {
+            if let Some(stmt) = guard.get(sql) {
+                return Ok(stmt.clone());
+            }
+        }
+        let stmt = client.prepare(sql).await?;
+        if let Ok(mut guard) = self.tokio_pg_stmts.lock() {
+            guard.insert(sql.to_string(), stmt.clone());
+        }
+        Ok(stmt)
     }
 
     /// Buat koneksi pool baru dari `database_url`.
@@ -180,12 +203,33 @@ impl DatabasePool {
             None
         };
 
+        #[cfg(feature = "pg-fast")]
+        let tokio_pg = if kind == DatabaseKind::Postgres {
+            match tokio_postgres::connect(&effective_url, tokio_postgres::NoTls).await {
+                Ok((client, connection)) => {
+                    tokio::spawn(async move {
+                        if let Err(e) = connection.await {
+                            eprintln!("tokio-postgres connection error: {}", e);
+                        }
+                    });
+                    Some(std::sync::Arc::new(client))
+                }
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+
         println!("📦 Database connected: {:?}", kind);
         Ok(Self {
             pool,
             kind,
             #[cfg(feature = "postgres")]
             pg_pool,
+            #[cfg(feature = "pg-fast")]
+            tokio_pg,
+            #[cfg(feature = "pg-fast")]
+            tokio_pg_stmts: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             #[cfg(feature = "sqlite")]
             sqlite_pool,
             #[cfg(feature = "mysql")]

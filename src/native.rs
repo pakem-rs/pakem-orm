@@ -396,17 +396,57 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
             }
         }
 
+        #[cfg(feature = "pg-fast")]
+        if self.pool.kind == DatabaseKind::Postgres {
+            if let Some(ref client) = self.pool.tokio_pg {
+                use futures::TryStreamExt;
+                let stmt = self
+                    .pool
+                    .prepare_cached_pg(client, &sql)
+                    .await
+                    .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+                let mut out = Vec::with_capacity(self.limit.unwrap_or(16));
+                if self.binds.is_empty() {
+                    let empty: [&(dyn tokio_postgres::types::ToSql + Sync); 0] = [];
+                    let stream = client
+                        .query_raw(&stmt, empty)
+                        .await
+                        .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+                    tokio::pin!(stream);
+                    while let Some(row) = stream
+                        .try_next()
+                        .await
+                        .map_err(|e| sqlx::Error::Protocol(e.to_string()))?
+                    {
+                        out.push(
+                            T::from_tokio_pg_row(&row)
+                                .map_err(|e| sqlx::Error::Protocol(e.to_string()))?,
+                        );
+                    }
+                    return Ok(out);
+                }
+            }
+        }
+
         #[cfg(feature = "postgres")]
         if self.pool.kind == DatabaseKind::Postgres {
             if let Some(ref pg) = self.pool.pg_pool {
-                let mut args = sqlx::postgres::PgArguments::default();
-                for b in &self.binds {
-                    bind_pg(&mut args, b);
-                }
-                let raw_rows = sqlx::query_with(&sql, args).fetch_all(pg).await?;
-                let mut out = Vec::with_capacity(raw_rows.len());
-                for row in &raw_rows {
-                    out.push(T::from_pg_row(row)?);
+                use futures::TryStreamExt;
+                let mut out = Vec::with_capacity(self.limit.unwrap_or(16));
+                if self.binds.is_empty() {
+                    let mut stream = sqlx::query(&sql).persistent(true).fetch(pg);
+                    while let Some(row) = stream.try_next().await? {
+                        out.push(T::from_pg_row(&row)?);
+                    }
+                } else {
+                    let mut args = sqlx::postgres::PgArguments::default();
+                    for b in &self.binds {
+                        bind_pg(&mut args, b);
+                    }
+                    let mut stream = sqlx::query_with(&sql, args).persistent(true).fetch(pg);
+                    while let Some(row) = stream.try_next().await? {
+                        out.push(T::from_pg_row(&row)?);
+                    }
                 }
                 return Ok(out);
             }

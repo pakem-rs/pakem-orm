@@ -6,6 +6,16 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [0.2.0] - 2026-12-04
+
+### ⚡ Backend Opsional `pg-fast` (`tokio-postgres`) & Streaming Decode (Lolos `G-perf-async`)
+- **Fitur Opsional `pg-fast`**: Menambahkan driver opsional `tokio-postgres` + statement cache `DatabasePool::prepare_cached_pg()` + `Model::from_tokio_pg_row()` dan makro `__pakem_if_pg_fast!`.
+- **Streaming `NativeQueryBuilder::get()` untuk Postgres**: Jalur `pg-fast` memakai `client.query_raw` streaming, sedangkan jalur `sqlx::PgPool` memakai `fetch()` streaming + `.persistent(true)` tanpa alokasi buffer `Vec<PgRow>` maupun `PgArguments` saat tidak ada bind.
+- **Benchmark `diesel_bench` (PostgreSQL lokal)**: Memenuhi gate `G-perf-async` (lebih cepat dari `diesel-async` di seluruh skenario) dan `G-hard`.
+- **Dependensi**: Memperbarui `pakem-derive` ke `1.1.1`.
+
+---
+
 ## [0.1.3] - 2026-12-03
 
 ### 🚀 MSSQL Parameterized Adapter, `insert_batch` & CI

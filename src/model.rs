@@ -66,6 +66,12 @@ pub trait Model:
         ))
     }
 
+    /// Decode satu baris `tokio_postgres::Row` berdasarkan posisi kolom (di-generate oleh `#[derive(PakemModel)]`).
+    #[cfg(feature = "pg-fast")]
+    fn from_tokio_pg_row(_row: &tokio_postgres::Row) -> Result<Self, tokio_postgres::Error> {
+        unreachable!("Model::from_tokio_pg_row belum diimplementasikan (gunakan #[derive(PakemModel)])")
+    }
+
     /// Decode satu baris `MySqlRow` berdasarkan posisi kolom (di-generate oleh `#[derive(PakemModel)]`).
     #[cfg(feature = "mysql")]
     fn from_mysql_row(_row: &sqlx::mysql::MySqlRow) -> Result<Self, sqlx::Error> {

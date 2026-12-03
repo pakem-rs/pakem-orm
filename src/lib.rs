@@ -30,6 +30,8 @@ pub use typed::{Column, ColumnValue, Condition, Order};
 
 pub use pakem_derive::PakemModel;
 pub use sqlx;
+#[cfg(feature = "pg-fast")]
+pub use tokio_postgres;
 
 /// Re-export struktur modul `database` agar `#[pakem(crate = "::pakem_orm")]` dan
 /// `#[pakem(crate = "::pakem")]` memakai layout path yang identik.
@@ -84,6 +86,17 @@ macro_rules! __pakem_if_postgres {
 #[cfg(not(feature = "postgres"))]
 #[macro_export]
 macro_rules! __pakem_if_postgres {
+    ($($tt:tt)*) => {};
+}
+
+#[cfg(feature = "pg-fast")]
+#[macro_export]
+macro_rules! __pakem_if_pg_fast {
+    ($($tt:tt)*) => { $($tt)* };
+}
+#[cfg(not(feature = "pg-fast"))]
+#[macro_export]
+macro_rules! __pakem_if_pg_fast {
     ($($tt:tt)*) => {};
 }
 
