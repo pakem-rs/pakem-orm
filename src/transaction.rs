@@ -663,6 +663,96 @@ impl TableQueryBuilder {
         }
     }
 
+    /// Batch-insert banyak baris sekaligus menjadi satu `INSERT INTO ... VALUES (...), (...), (...)`
+    /// dalam satu round-trip jaringan di dalam transaksi ACID (otomatis di-chunk agar aman dari batas parameter DB).
+    pub async fn insert_batch<R, K, V>(&self, rows: R) -> Result<u64, sqlx::Error>
+    where
+        R: IntoIterator,
+        R::Item: IntoIterator<Item = (K, V)>,
+        K: AsRef<str>,
+        V: ToString,
+    {
+        let parsed_rows: Vec<Vec<(String, String)>> = rows
+            .into_iter()
+            .map(|r| {
+                r.into_iter()
+                    .map(|(k, v)| (k.as_ref().to_string(), v.to_string()))
+                    .collect::<Vec<_>>()
+            })
+            .filter(|r| !r.is_empty())
+            .collect();
+
+        if parsed_rows.is_empty() {
+            return Ok(0);
+        }
+
+        let cols: Vec<String> = parsed_rows[0].iter().map(|(k, _)| k.clone()).collect();
+        let col_count = cols.len().max(1);
+        let row_placeholder = format!("({})", vec!["?"; col_count].join(", "));
+        let max_rows_per_chunk = (900 / col_count).clamp(1, 500);
+        let cols_joined = cols.join(", ");
+
+        let mut total_affected = 0u64;
+
+        for chunk in parsed_rows.chunks(max_rows_per_chunk) {
+            let values_clause = vec![row_placeholder.as_str(); chunk.len()].join(", ");
+            let raw_sql = format!(
+                "INSERT INTO {} ({}) VALUES {}",
+                self.table, cols_joined, values_clause
+            );
+            let sql = self.tx.prepare_sql(&raw_sql);
+
+            let mut lock = self.tx.inner.lock().await;
+            match &mut *lock {
+                TxInner::Sqlx(opt) => {
+                    if let Some(tx) = opt.as_mut() {
+                        let mut q = sqlx::query(&sql);
+                        for row in chunk {
+                            for (_, val) in row {
+                                if let Ok(num) = val.parse::<i64>() {
+                                    q = q.bind(num);
+                                } else if let Ok(flt) = val.parse::<f64>() {
+                                    q = q.bind(flt);
+                                } else {
+                                    q = q.bind(val);
+                                }
+                            }
+                        }
+                        let res = q.execute(&mut **tx).await?;
+                        total_affected += res.rows_affected();
+                    } else {
+                        return Err(sqlx::Error::Configuration("Transaksi sudah ditutup".into()));
+                    }
+                }
+                #[cfg(feature = "mssql")]
+                TxInner::Mssql(opt) => {
+                    if let Some(conn) = opt.as_mut() {
+                        let mut q = tiberius::Query::new(&sql);
+                        for row in chunk {
+                            for (_, val) in row {
+                                if let Ok(num) = val.parse::<i64>() {
+                                    q.bind(num);
+                                } else if let Ok(flt) = val.parse::<f64>() {
+                                    q.bind(flt);
+                                } else {
+                                    q.bind(val.as_str());
+                                }
+                            }
+                        }
+                        let res = q.execute(&mut **conn).await.map_err(|e| {
+                            sqlx::Error::Configuration(format!("MSSQL insert_batch error: {}", e).into())
+                        })?;
+                        total_affected += res.rows_affected().iter().sum::<u64>();
+                    } else {
+                        return Err(sqlx::Error::Configuration("Transaksi MSSQL sudah ditutup".into()));
+                    }
+                }
+            }
+        }
+
+        Ok(total_affected)
+    }
+
     /// Update baris pada tabel berdasarkan filter WHERE yang ditentukan.
     pub async fn update<K, V>(&self, values: impl IntoIterator<Item = (K, V)>) -> Result<u64, sqlx::Error>
     where

@@ -6,6 +6,16 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [0.1.3] - 2026-12-03
+
+### 🚀 MSSQL Parameterized Adapter, `insert_batch` & CI
+- **MSSQL Parameter Binding (`mssql_adapter`)**: Menambahkan `MssqlParam`, `query_params`, `query_first_params`, dan `execute_params` dengan placeholder `@P1, @P2, ...` (`tiberius::Query`) agar bebas SQL injection tanpa `format!()` / escaping manual.
+- **Serialisasi `DATETIME` & `NUMERIC` Tiberius**: Memperbaiki `row_to_json` agar `DateTime`, `SmallDateTime`, `DateTime2`, `Date`, dan `Time` diformat ke ISO-8601 (`YYYY-MM-DD HH:MM:SS`) serta `Numeric` menjadi angka JSON.
+- **Batch Insert ACID (`TableQueryBuilder::insert_batch`)**: Menggabungkan banyak baris menjadi satu `INSERT INTO ... VALUES (...), (...), (...)` di dalam `DB::transaction` dengan auto-chunking (terverifikasi lewat `test_table_query_builder_insert_batch`).
+- **CI All-Features & Dokumentasi**: Menambahkan `.github/workflows/ci.yml` (`cargo check/test --all-features`) dan menyelaraskan `README.md` dengan filosofi PAKEM.
+
+---
+
 ## [0.1.2] - 2026-12-01
 
 ### ⚡ Optimasi Performa & Dukungan Production

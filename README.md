@@ -1,6 +1,6 @@
 # `pakem-orm`
 
-Standalone Eloquent-style async ORM for Rust — **without any web framework dependencies**.
+Standalone native async ORM for Rust — **Productivity · Performance · Safety · Simplicity**, without any web framework dependencies.
 
 - **Compile-time SQL & Typed Columns**: `User::EMAIL.eq("a@b.id")`, `User::ID.desc()`
 - **Native SQLx Pool Execution**: `Model::native(&pool)` executes directly on `SqlitePool`, `PgPool`, and `MySqlPool` with positional `FromRow` decoding

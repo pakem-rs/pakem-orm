@@ -1,0 +1,31 @@
+name: pakem-orm CI
+
+on:
+  push:
+    branches: ["0.1.x", "main"]
+  pull_request:
+    branches: ["0.1.x", "main"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check-and-test:
+    name: Check & Test (All Features)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Cargo Check (Default Features)
+        run: cargo check --all-targets
+
+      - name: Cargo Check (All Features — termasuk mssql, postgres, mysql, sqlite)
+        run: cargo check --all-targets --all-features
+
+      - name: Cargo Test (All Features)
+        run: cargo test --all-features

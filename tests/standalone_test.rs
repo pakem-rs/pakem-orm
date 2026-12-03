@@ -38,3 +38,27 @@ async fn test_standalone_pakem_orm_without_web_framework() {
     assert_eq!(loaded.len(), 1);
     assert_eq!(loaded[0].title, "Batik Pekalongan");
 }
+
+#[tokio::test]
+async fn test_table_query_builder_insert_batch() {
+    let pool = DatabasePool::connect("sqlite:file:pakem_batch_test?mode=memory&cache=shared")
+        .await
+        .unwrap();
+    let any_pool = pool.raw_pool();
+    pakem_orm::sqlx::query(
+        "CREATE TABLE IF NOT EXISTS batch_items (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL)",
+    )
+    .execute(any_pool)
+    .await
+    .unwrap();
+
+    let tx = DB::begin(&pool).await.unwrap();
+    let rows = vec![
+        vec![("title", "Item A")],
+        vec![("title", "Item B")],
+        vec![("title", "Item C")],
+    ];
+    let affected = tx.table("batch_items").insert_batch(rows).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(affected, 3);
+}
