@@ -6,6 +6,16 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [0.2.2] - 2026-12-07
+
+### 🛡️ Nilai `NULL` Non-`Option` & Decoding Numerik → `String` (`row_decoder`)
+- **`NULL` Fallback pada Field Non-`Option` (`src/row_decoder.rs`)**: `try_get_string_lenient`, `try_get_i64_lenient`, `try_get_i32_lenient`, `try_get_f64_lenient`, dan `try_get_bool_lenient` kini mendelegasikan ke versi `opt_*` dengan `.unwrap_or_default()` (`""`, `0`, `0.0`, `false`) sehingga kolom bernilai `NULL` pada tabel legacy tidak lagi menyebabkan error decoding.
+- **Konversi Numerik → `String`**: `try_get_opt_string_lenient` menambahkan fallback `Option<i32>` dan `Option<f32>` (melengkapi `Option<i64>` & `Option<f64>`) untuk membaca kolom `INT`/`BIGINT`/`FLOAT`/`DOUBLE`/`DECIMAL` ke field `String` / `Option<String>`.
+- **Fallback Lintas Tipe Numerik**: `try_get_opt_i64_lenient` & `try_get_opt_i32_lenient` menambahkan fallback `Option<f64>`, serta `try_get_opt_f64_lenient` menambahkan fallback `Option<f32>` & `Option<i32>`.
+- **Pengujian (`tests/lenient_decoder_test.rs`)**: Menambahkan `lenient_any_row_handles_null_non_option_and_numeric_to_string` (8/8 test `pakem-orm` lulus).
+
+---
+
 ## [0.2.1] - 2026-12-07
 
 ### ✨ Lenient `AnyRow` Decoder (`row_decoder` + `Model::from_any_row`)

@@ -97,3 +97,61 @@ async fn lenient_any_row_decodes_blob_string_int_bool_and_raw_ident() {
         .expect("should find article");
     assert_eq!(first.title, "Judul Dari Blob");
 }
+
+#[derive(Debug, Serialize, Deserialize, FromRow, Clone, Default, PakemModel)]
+#[pakem(table = "lenient_orders", crate = "::pakem_orm")]
+pub struct LenientOrder {
+    pub id: i64,
+    pub kasir_id: i64,
+    pub qty: i32,
+    pub discount: f64,
+    pub payment_date: String,
+    pub grand_total: String,
+    pub tax: String,
+    pub is_paid: bool,
+}
+
+#[tokio::test]
+async fn lenient_any_row_handles_null_non_option_and_numeric_to_string() {
+    let pool = DatabasePool::connect("sqlite:file:lenient_orders_test?mode=memory&cache=shared")
+        .await
+        .unwrap();
+
+    pool.execute_raw(
+        r#"
+        CREATE TABLE lenient_orders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kasir_id INTEGER,
+            qty INTEGER,
+            discount REAL,
+            payment_date TEXT,
+            grand_total INTEGER NOT NULL,
+            tax REAL NOT NULL,
+            is_paid INTEGER
+        )
+        "#,
+    )
+    .await
+    .unwrap();
+
+    // Order online: kasir_id, qty, discount, payment_date, is_paid semuanya NULL; grand_total INT & tax REAL ke String
+    sqlx::query(
+        "INSERT INTO lenient_orders (kasir_id, qty, discount, payment_date, grand_total, tax, is_paid) VALUES (NULL, NULL, NULL, NULL, ?, ?, NULL)",
+    )
+    .bind(150_000_i64)
+    .bind(15000.5_f64)
+    .execute(&pool.pool)
+    .await
+    .unwrap();
+
+    let orders = LenientOrder::query(&pool).get().await.unwrap();
+    assert_eq!(orders.len(), 1);
+    assert_eq!(orders[0].id, 1);
+    assert_eq!(orders[0].kasir_id, 0);
+    assert_eq!(orders[0].qty, 0);
+    assert_eq!(orders[0].discount, 0.0);
+    assert_eq!(orders[0].payment_date, "");
+    assert_eq!(orders[0].grand_total, "150000");
+    assert_eq!(orders[0].tax, "15000.5");
+    assert!(!orders[0].is_paid);
+}
