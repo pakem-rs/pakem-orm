@@ -48,7 +48,7 @@ Benchmark *apples-to-apples* menggunakan Criterion (`cargo bench --bench orm_com
 | **4. `INSERT` 1 baris (`save` / `insert`)** | 41.31 µs | **46.49 µs** (`save`) | — | 85.49 µs | **18.47 µs** |
 
 - **Unggul atas `sea_orm` & `sqlx_raw`:** `pakem_orm_native` lebih cepat dari `sea_orm` dan `sqlx_raw` di semua skenario `SELECT` (`154.71 µs` pada filter+order `LIMIT 50`, `1.37 ms` pada 1.000 baris), dan `save()` **~1.84× lebih cepat** dari `sea_orm` pada single `INSERT`.
-- **SQLite vs Production TCP DB:** `diesel_async` unggul di batch SQLite karena membungkus FFI C sinkron; pada **PostgreSQL, MySQL, dan MSSQL** (TCP async murni), penalti worker-channel SQLite tidak berlaku.
+- **SQLite vs Production TCP DB:** `diesel_async` unggul di batch SQLite karena membungkus FFI C sinkron; pada **PostgreSQL** dengan fitur opsional `pg-fast` (`tokio-postgres`, `v0.2.0`), `pakem-orm` lebih cepat **-0.2% hingga -23.3%** di seluruh 6 skenario `diesel_bench` (`G-perf-diesel_async ✅`).
 - Detail metodologi jujur & tuning production: lihat [`.github/BENCHMARKS.md`](.github/BENCHMARKS.md) dan [`benches/orm_comparison.rs`](benches/orm_comparison.rs).
 
 ## MSRV
