@@ -1,8 +1,7 @@
 use pakem_orm::prelude::*;
 use serde::{Deserialize, Serialize};
-use sqlx::FromRow;
 
-#[derive(Debug, Serialize, Deserialize, FromRow, Clone, Default, PakemModel)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PakemModel)]
 #[pakem(table = "standalone_items", crate = "::pakem_orm")]
 pub struct Item {
     pub id: i64,

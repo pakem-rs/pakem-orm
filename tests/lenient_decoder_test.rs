@@ -1,8 +1,7 @@
 use pakem_orm::prelude::*;
 use serde::{Deserialize, Serialize};
-use sqlx::FromRow;
 
-#[derive(Debug, Serialize, Deserialize, FromRow, Clone, Default, PakemModel)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PakemModel)]
 #[pakem(table = "lenient_posts", crate = "::pakem_orm")]
 pub struct LenientPost {
     pub id: i64,
@@ -98,7 +97,7 @@ async fn lenient_any_row_decodes_blob_string_int_bool_and_raw_ident() {
     assert_eq!(first.title, "Judul Dari Blob");
 }
 
-#[derive(Debug, Serialize, Deserialize, FromRow, Clone, Default, PakemModel)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PakemModel)]
 #[pakem(table = "lenient_orders", crate = "::pakem_orm")]
 pub struct LenientOrder {
     pub id: i64,
