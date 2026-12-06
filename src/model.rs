@@ -80,6 +80,11 @@ pub trait Model:
         ))
     }
 
+    /// Decode satu baris `AnyRow` secara toleran (di-generate oleh `#[derive(PakemModel)]`).
+    fn from_any_row(row: &sqlx::any::AnyRow) -> Result<Self, sqlx::Error> {
+        <Self as sqlx::FromRow<'_, sqlx::any::AnyRow>>::from_row(row)
+    }
+
     /// Inisialisasi QueryBuilder untuk model ini.
     fn query(pool: &DatabasePool) -> QueryBuilder<'_, Self> {
         let mut b = QueryBuilder::new(pool, Self::TABLE).with_allowed_columns(Self::COLUMNS);

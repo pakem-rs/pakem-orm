@@ -10,6 +10,7 @@ pub mod mssql_adapter;
 pub mod native;
 pub mod observer;
 pub mod orm;
+pub mod row_decoder;
 pub mod schema;
 pub mod seeder;
 pub mod transaction;
@@ -38,7 +39,7 @@ pub use tokio_postgres;
 pub mod database {
     pub use crate::{
         audit, connection, facade, factory, faker, grammar, migration, model, mssql_adapter,
-        native, observer, orm, schema, seeder, transaction, typed,
+        native, observer, orm, row_decoder, schema, seeder, transaction, typed,
     };
 }
 

@@ -6,6 +6,16 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [0.2.1] - 2026-12-07
+
+### ✨ Lenient `AnyRow` Decoder (`row_decoder` + `Model::from_any_row`)
+- **Modul Baru `row_decoder` (`src/row_decoder.rs`)**: Menambahkan fungsi decoding toleran untuk `sqlx::any::AnyRow` (`try_get_string_lenient`, `try_get_opt_string_lenient`, `try_get_i64_lenient`, `try_get_opt_i64_lenient`, `try_get_i32_lenient`, `try_get_opt_i32_lenient`, `try_get_bool_lenient`, `try_get_opt_bool_lenient`, `try_get_f64_lenient`, `try_get_opt_f64_lenient`) untuk menangani kolom MySQL `TEXT`/`MEDIUMTEXT`/`LONGTEXT` (`BLOB`), `BIGINT UNSIGNED`, `TIMESTAMP`/`DATETIME`, dan `TINYINT(1)`.
+- **`Model::from_any_row()` & `QueryBuilder` (`src/model.rs`, `src/orm.rs`)**: Menambahkan `Model::from_any_row` dan mengarahkan `QueryBuilder::get()` serta `QueryBuilder::first()` (dengan trait bound `T: Model` pada `first` & `first_or_fail`) melalui `T::from_any_row`.
+- **Pengujian (`tests/lenient_decoder_test.rs`)**: Menambahkan uji integrasi untuk `BLOB` >70 KB, `NULL`, numeric string, `bool`, dan raw identifier `r#type` (7/7 test `pakem-orm` lulus).
+- **Dependensi**: Memperbarui `pakem-derive` ke `1.1.2`.
+
+---
+
 ## [0.2.0] - 2026-12-04
 
 ### ⚡ Backend Opsional `pg-fast` (`tokio-postgres`) & Streaming Decode (Lolos `G-perf-async`)

@@ -691,7 +691,8 @@ where
         }
 
         let sql = self.build_sql();
-        let mut items = sqlx::query_as_with::<sqlx::Any, T, _>(&sql, self.args)
+        let mut items = sqlx::query_with::<sqlx::Any, _>(&sql, self.args)
+            .try_map(|row: sqlx::any::AnyRow| T::from_any_row(&row))
             .fetch_all(&self.pool.pool)
             .await?;
 
@@ -704,7 +705,10 @@ where
     }
 
     /// Ambil record pertama yang cocok.
-    pub async fn first(mut self) -> Result<Option<T>, sqlx::Error> {
+    pub async fn first(mut self) -> Result<Option<T>, sqlx::Error>
+    where
+        T: crate::model::Model,
+    {
         self.check_valid()?;
         self.limit = Some(1);
         let sql = self.build_sql();
@@ -713,7 +717,8 @@ where
             return crate::mssql_adapter::query_first::<T>(self.pool, &sql).await;
         }
 
-        sqlx::query_as_with::<sqlx::Any, T, _>(&sql, self.args)
+        sqlx::query_with::<sqlx::Any, _>(&sql, self.args)
+            .try_map(|row: sqlx::any::AnyRow| T::from_any_row(&row))
             .fetch_optional(&self.pool.pool)
             .await
     }
@@ -988,7 +993,10 @@ where
     }
 
     /// Ambil record pertama yang cocok, atau return Error jika tidak ditemukan.
-    pub async fn first_or_fail(self) -> Result<T, sqlx::Error> {
+    pub async fn first_or_fail(self) -> Result<T, sqlx::Error>
+    where
+        T: crate::model::Model,
+    {
         self.first()
             .await?
             .ok_or(sqlx::Error::RowNotFound)
