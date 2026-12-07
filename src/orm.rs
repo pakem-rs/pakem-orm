@@ -72,6 +72,13 @@ fn validate_direction(dir: &str) -> Result<&'static str, String> {
     }
 }
 
+/// Clone `AnyArguments<'q>` untuk dipakai ulang di `paginate()` dan `chunk()`.
+fn clone_any_args<'q>(src: &AnyArguments<'q>) -> AnyArguments<'q> {
+    let mut dst = AnyArguments::default();
+    dst.values.0 = src.values.0.clone();
+    dst
+}
+
 /// QueryBuilder — Fluent API untuk membangun SQL query secara dinamis.
 pub struct QueryBuilder<'a, T> {
     pool: &'a DatabasePool,
@@ -83,12 +90,11 @@ pub struct QueryBuilder<'a, T> {
     args: AnyArguments<'a>,
     limit: Option<usize>,
     offset: Option<usize>,
-    order_by: Option<String>,
-    group_by: Option<String>,
+    order_bys: Vec<String>,
+    group_bys: Vec<String>,
     havings: Vec<String>,
     joins: Vec<String>,
     eager_with: Vec<String>,
-    where_bind_values: Vec<String>,
     with_trashed: bool,
     only_trashed: bool,
     pub has_soft_deletes: bool,
@@ -108,11 +114,10 @@ where
             select: "*".to_string(),
             wheres: Vec::new(),
             args: AnyArguments::default(),
-            where_bind_values: Vec::new(),
             limit: None,
             offset: None,
-            order_by: None,
-            group_by: None,
+            order_bys: Vec::new(),
+            group_bys: Vec::new(),
             havings: Vec::new(),
             joins: Vec::new(),
             eager_with: Vec::new(),
@@ -192,10 +197,10 @@ where
         self
     }
 
-    /// Tambahkan ORDER BY bertipe (compile-time checked).
+    /// Tambahkan ORDER BY bertipe (compile-time checked, mendukung multi-kolom).
     /// Contoh: `User::query(&pool).order_col(User::ID.desc())`
     pub fn order_col(mut self, order: crate::typed::Order<T>) -> Self {
-        self.order_by = Some(format!("{} {}", order.column, order.dir));
+        self.order_bys.push(format!("{} {}", order.column, order.dir));
         self
     }
 
@@ -239,7 +244,6 @@ where
         let prefix = if self.wheres.is_empty() { "" } else { "AND " };
         self.wheres.push(format!("{}{} = ?", prefix, column));
         let _ = self.args.add(value.to_string());
-        self.where_bind_values.push(value.to_string());
         self
     }
 
@@ -314,6 +318,8 @@ where
             return self;
         }
         if values.is_empty() {
+            let prefix = if self.wheres.is_empty() { "" } else { "AND " };
+            self.wheres.push(format!("{}1 = 0", prefix));
             return self;
         }
 
@@ -338,7 +344,7 @@ where
         self.order_by("created_at", "ASC")
     }
 
-    /// Tambahkan ORDER BY.
+    /// Tambahkan ORDER BY (mendukung pemanggilan berantai untuk multi-kolom).
     pub fn order_by(mut self, column: &str, direction: &str) -> Self {
         if let Err(e) = validate_column_name(column, self.allowed_columns) {
             self.record_error(e);
@@ -351,7 +357,7 @@ where
                 return self;
             }
         };
-        self.order_by = Some(format!("{} {}", column, dir));
+        self.order_bys.push(format!("{} {}", column, dir));
         self
     }
 
@@ -395,6 +401,8 @@ where
             return self;
         }
         if values.is_empty() {
+            let prefix = if self.wheres.is_empty() { "" } else { "AND " };
+            self.wheres.push(format!("{}1 = 0", prefix));
             return self;
         }
 
@@ -417,13 +425,13 @@ where
         self.or_filter(column, operator, value)
     }
 
-    /// Tambahkan GROUP BY.
+    /// Tambahkan GROUP BY (mendukung pemanggilan berantai untuk multi-kolom).
     pub fn group_by(mut self, column: &str) -> Self {
         if let Err(e) = validate_column_name(column, self.allowed_columns) {
             self.record_error(e);
             return self;
         }
-        self.group_by = Some(column.to_string());
+        self.group_bys.push(column.to_string());
         self
     }
 
@@ -448,9 +456,64 @@ where
         self
     }
 
+    /// Tambahkan grup kondisi `AND (...)` (contoh: `status = ? AND (judul LIKE ? OR isi LIKE ?)`).
+    pub fn where_group<F>(mut self, f: F) -> Self
+    where
+        F: FnOnce(Self) -> Self,
+    {
+        let sub = Self::new(self.pool, self.table).with_allowed_columns(self.allowed_columns);
+        let sub = f(sub);
+        if let Some(err) = sub.validation_error {
+            self.record_error(err);
+            return self;
+        }
+        if !sub.wheres.is_empty() {
+            let prefix = if self.wheres.is_empty() { "" } else { "AND " };
+            self.wheres.push(format!("{}({})", prefix, sub.wheres.join(" ")));
+            self.args.values.0.extend(sub.args.values.0);
+        }
+        self
+    }
+
+    /// Tambahkan grup kondisi `OR (...)`.
+    pub fn or_where_group<F>(mut self, f: F) -> Self
+    where
+        F: FnOnce(Self) -> Self,
+    {
+        let sub = Self::new(self.pool, self.table).with_allowed_columns(self.allowed_columns);
+        let sub = f(sub);
+        if let Some(err) = sub.validation_error {
+            self.record_error(err);
+            return self;
+        }
+        if !sub.wheres.is_empty() {
+            let prefix = if self.wheres.is_empty() { "" } else { "OR " };
+            self.wheres.push(format!("{}({})", prefix, sub.wheres.join(" ")));
+            self.args.values.0.extend(sub.args.values.0);
+        }
+        self
+    }
+
     /// Tambahkan klausa WHERE EXISTS untuk relasi (Laravel: whereHas).
     /// Contoh: `query.where_has("posts", "user_id", "id")`
     pub fn where_has(mut self, relation_table: &str, foreign_key: &str, local_key: &str) -> Self {
+        if let Err(e) = validate_ident(relation_table, "relation_table")
+            .and_then(|_| validate_ident(foreign_key, "foreign_key"))
+            .and_then(|_| validate_column_name(local_key, self.allowed_columns))
+        {
+            self.record_error(e);
+            return self;
+        }
+        let prefix = if self.wheres.is_empty() { "" } else { "AND " };
+        self.wheres.push(format!(
+            "{}EXISTS (SELECT 1 FROM {} WHERE {}.{} = {}.{})",
+            prefix, relation_table, relation_table, foreign_key, self.table, local_key
+        ));
+        self
+    }
+
+    /// Varian `where_has` yang juga memfilter `relation_table.deleted_at IS NULL`.
+    pub fn where_has_active(mut self, relation_table: &str, foreign_key: &str, local_key: &str) -> Self {
         if let Err(e) = validate_ident(relation_table, "relation_table")
             .and_then(|_| validate_ident(foreign_key, "foreign_key"))
             .and_then(|_| validate_column_name(local_key, self.allowed_columns))
@@ -469,6 +532,23 @@ where
     /// Tambahkan klausa WHERE NOT EXISTS untuk relasi (Laravel: whereDoesntHave).
     /// Contoh: `query.where_doesnt_have("posts", "user_id", "id")`
     pub fn where_doesnt_have(mut self, relation_table: &str, foreign_key: &str, local_key: &str) -> Self {
+        if let Err(e) = validate_ident(relation_table, "relation_table")
+            .and_then(|_| validate_ident(foreign_key, "foreign_key"))
+            .and_then(|_| validate_column_name(local_key, self.allowed_columns))
+        {
+            self.record_error(e);
+            return self;
+        }
+        let prefix = if self.wheres.is_empty() { "" } else { "AND " };
+        self.wheres.push(format!(
+            "{}NOT EXISTS (SELECT 1 FROM {} WHERE {}.{} = {}.{})",
+            prefix, relation_table, relation_table, foreign_key, self.table, local_key
+        ));
+        self
+    }
+
+    /// Varian `where_doesnt_have` yang memfilter `relation_table.deleted_at IS NULL`.
+    pub fn where_doesnt_have_active(mut self, relation_table: &str, foreign_key: &str, local_key: &str) -> Self {
         if let Err(e) = validate_ident(relation_table, "relation_table")
             .and_then(|_| validate_ident(foreign_key, "foreign_key"))
             .and_then(|_| validate_column_name(local_key, self.allowed_columns))
@@ -595,7 +675,6 @@ where
         let prefix = if self.wheres.is_empty() { "" } else { "AND " };
         self.wheres.push(format!("{}DATE({}) = ?", prefix, column));
         let _ = self.args.add(date.to_string());
-        self.where_bind_values.push(date.to_string());
         self
     }
 
@@ -604,18 +683,13 @@ where
         self.check_valid()?;
         validate_column_name(column, self.allowed_columns)
             .map_err(|e| sqlx::Error::Protocol(e.into()))?;
-        let where_clause = if !self.wheres.is_empty() {
-            format!(" WHERE {} AND deleted_at IS NULL", self.wheres.join(" "))
-        } else {
-            " WHERE deleted_at IS NULL".to_string()
-        };
+        let where_clause = self.build_where_clause(true);
         let sql = format!("UPDATE {} SET {} = {} + ?{}", self.table, column, column, where_clause);
         let sql = self.pool.prepare_sql(&sql);
-        let mut query = sqlx::query(&sql).bind(amount);
-        for wb in &self.where_bind_values {
-            query = query.bind(wb);
-        }
-        let res = query.execute(&self.pool.pool).await?;
+        let mut combined = AnyArguments::default();
+        let _ = combined.add(amount);
+        combined.values.0.extend(self.args.values.0);
+        let res = sqlx::query_with(&sql, combined).execute(&self.pool.pool).await?;
         Ok(res.rows_affected())
     }
 
@@ -624,18 +698,13 @@ where
         self.check_valid()?;
         validate_column_name(column, self.allowed_columns)
             .map_err(|e| sqlx::Error::Protocol(e.into()))?;
-        let where_clause = if !self.wheres.is_empty() {
-            format!(" WHERE {} AND deleted_at IS NULL", self.wheres.join(" "))
-        } else {
-            " WHERE deleted_at IS NULL".to_string()
-        };
+        let where_clause = self.build_where_clause(true);
         let sql = format!("UPDATE {} SET {} = {} - ?{}", self.table, column, column, where_clause);
         let sql = self.pool.prepare_sql(&sql);
-        let mut query = sqlx::query(&sql).bind(amount);
-        for wb in &self.where_bind_values {
-            query = query.bind(wb);
-        }
-        let res = query.execute(&self.pool.pool).await?;
+        let mut combined = AnyArguments::default();
+        let _ = combined.add(amount);
+        combined.values.0.extend(self.args.values.0);
+        let res = sqlx::query_with(&sql, combined).execute(&self.pool.pool).await?;
         Ok(res.rows_affected())
     }
 
@@ -643,17 +712,15 @@ where
     pub async fn restore(self) -> Result<u64, sqlx::Error> {
         self.check_valid()?;
         let where_clause = if !self.wheres.is_empty() {
-            format!(" WHERE {} AND deleted_at IS NOT NULL", self.wheres.join(" "))
+            format!(" WHERE ({}) AND deleted_at IS NOT NULL", self.wheres.join(" "))
         } else {
             " WHERE deleted_at IS NOT NULL".to_string()
         };
         let sql = format!("UPDATE {} SET deleted_at = NULL{}", self.table, where_clause);
         let prepared_sql = self.pool.prepare_sql(&sql);
-        let mut query = sqlx::query(&prepared_sql);
-        for wb in &self.where_bind_values {
-            query = query.bind(wb);
-        }
-        let res = query.execute(&self.pool.pool).await?;
+        let res = sqlx::query_with(&prepared_sql, self.args)
+            .execute(&self.pool.pool)
+            .await?;
         Ok(res.rows_affected())
     }
 
@@ -903,20 +970,23 @@ where
 
         loop {
             let offset = (page - 1) * chunk_size;
-            let mut q = Self::new(pool, table);
+            let mut q = Self::new(pool, table).with_allowed_columns(self.allowed_columns);
             q.select = self.select.clone();
             q.wheres = self.wheres.clone();
-            q.where_bind_values = self.where_bind_values.clone();
-            q.order_by = self.order_by.clone().or_else(|| Some("id ASC".to_string()));
+            q.order_bys = if self.order_bys.is_empty() {
+                vec!["id ASC".to_string()]
+            } else {
+                self.order_bys.clone()
+            };
+            q.group_bys = self.group_bys.clone();
+            q.havings = self.havings.clone();
+            q.joins = self.joins.clone();
             q.has_soft_deletes = self.has_soft_deletes;
             q.with_trashed = self.with_trashed;
             q.only_trashed = self.only_trashed;
             q.limit = Some(chunk_size);
             q.offset = Some(offset);
-
-            for wb in &self.where_bind_values {
-                let _ = q.args.add(wb.clone());
-            }
+            q.args = clone_any_args(&self.args);
 
             let items = q.get().await?;
             if items.is_empty() {
@@ -964,31 +1034,18 @@ where
             .collect::<Vec<_>>()
             .join(", ");
 
-        let mut sql = format!("UPDATE {} SET {}", self.table, set_clause);
-
-        if self.has_soft_deletes {
-            if !self.wheres.is_empty() {
-                sql.push_str(" WHERE ");
-                sql.push_str(&self.wheres.join(" "));
-                sql.push_str(" AND deleted_at IS NULL");
-            } else {
-                sql.push_str(" WHERE deleted_at IS NULL");
-            }
-        } else if !self.wheres.is_empty() {
-            sql.push_str(" WHERE ");
-            sql.push_str(&self.wheres.join(" "));
-        }
+        let sql = format!("UPDATE {} SET {}{}", self.table, set_clause, self.build_where_clause(true));
 
         let prepared_sql = self.pool.prepare_sql(&sql);
-        let mut query = sqlx::query(&prepared_sql);
+        let mut combined = AnyArguments::default();
         for pair in &pairs {
-            query = query.bind(&pair.1);
+            let _ = combined.add(pair.1.clone());
         }
-        for wb in &self.where_bind_values {
-            query = query.bind(wb);
-        }
+        combined.values.0.extend(self.args.values.0);
 
-        let res = query.execute(&self.pool.pool).await?;
+        let res = sqlx::query_with(&prepared_sql, combined)
+            .execute(&self.pool.pool)
+            .await?;
         Ok(res.rows_affected())
     }
 
@@ -1016,7 +1073,7 @@ where
         self.select = "COUNT(*)".to_string();
         self.limit = None;
         self.offset = None;
-        self.order_by = None;
+        self.order_bys.clear();
         let sql = self.build_sql();
         let row: (i64,) = sqlx::query_as_with::<sqlx::Any, (i64,), _>(&sql, self.args)
             .fetch_one(&self.pool.pool)
@@ -1039,18 +1096,21 @@ where
 
         let offset = (page - 1) * per_page;
 
+        let joins_clause = if self.joins.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", self.joins.join(" "))
+        };
         let count_sql = format!(
-            "SELECT COUNT(*) FROM {}{}",
+            "SELECT COUNT(*) FROM {}{}{}",
             self.table,
-            if !self.wheres.is_empty() {
-                format!(" WHERE {} AND deleted_at IS NULL", self.wheres.join(" "))
-            } else {
-                " WHERE deleted_at IS NULL".to_string()
-            }
+            joins_clause,
+            self.build_where_clause(true)
         );
         let count_sql = self.pool.prepare_sql(&count_sql);
+        let count_args = clone_any_args(&self.args);
 
-        let total: i64 = sqlx::query_scalar(&count_sql)
+        let total: i64 = sqlx::query_scalar_with(&count_sql, count_args)
             .fetch_one(&self.pool.pool)
             .await?;
 
@@ -1073,7 +1133,7 @@ where
     pub async fn delete(self) -> Result<u64, sqlx::Error> {
         self.check_valid()?;
         let where_clause = if !self.wheres.is_empty() {
-            format!(" WHERE {} AND deleted_at IS NULL", self.wheres.join(" "))
+            format!(" WHERE ({}) AND deleted_at IS NULL", self.wheres.join(" "))
         } else {
             " WHERE deleted_at IS NULL".to_string()
         };
@@ -1086,11 +1146,7 @@ where
     /// Hard delete (permanen) semua record yang cocok dengan kriteria query.
     pub async fn force_delete(self) -> Result<u64, sqlx::Error> {
         self.check_valid()?;
-        let where_clause = if !self.wheres.is_empty() {
-            format!(" WHERE {}", self.wheres.join(" "))
-        } else {
-            "".to_string()
-        };
+        let where_clause = self.build_where_clause(false);
         let sql = format!("DELETE FROM {}{}", self.table, where_clause);
         let sql = self.pool.prepare_sql(&sql);
         let res = sqlx::query_with(&sql, self.args).execute(&self.pool.pool).await?;
@@ -1112,12 +1168,22 @@ where
         Ok(self.count().await? == 0)
     }
 
+    #[inline]
+    fn float64_sql_type(&self) -> &'static str {
+        match self.pool.kind {
+            crate::connection::DatabaseKind::Sqlite => "REAL",
+            crate::connection::DatabaseKind::MySql => "DOUBLE",
+            crate::connection::DatabaseKind::Postgres
+            | crate::connection::DatabaseKind::Mssql => "DOUBLE PRECISION",
+        }
+    }
+
     /// Hitung SUM dari sebuah kolom.
     pub async fn sum(mut self, column: &str) -> Result<f64, sqlx::Error> {
         self.check_valid()?;
         validate_column_name(column, self.allowed_columns)
             .map_err(|e| sqlx::Error::Protocol(e.into()))?;
-        self.select = format!("CAST(COALESCE(SUM({}), 0) AS REAL)", column);
+        self.select = format!("CAST(COALESCE(SUM({}), 0) AS {})", column, self.float64_sql_type());
         let sql = self.build_sql();
         let row: (f64,) = sqlx::query_as_with::<sqlx::Any, (f64,), _>(&sql, self.args)
             .fetch_one(&self.pool.pool)
@@ -1130,7 +1196,7 @@ where
         self.check_valid()?;
         validate_column_name(column, self.allowed_columns)
             .map_err(|e| sqlx::Error::Protocol(e.into()))?;
-        self.select = format!("CAST(COALESCE(AVG({}), 0) AS REAL)", column);
+        self.select = format!("CAST(COALESCE(AVG({}), 0) AS {})", column, self.float64_sql_type());
         let sql = self.build_sql();
         let row: (f64,) = sqlx::query_as_with::<sqlx::Any, (f64,), _>(&sql, self.args)
             .fetch_one(&self.pool.pool)
@@ -1143,7 +1209,7 @@ where
         self.check_valid()?;
         validate_column_name(column, self.allowed_columns)
             .map_err(|e| sqlx::Error::Protocol(e.into()))?;
-        self.select = format!("CAST(MIN({}) AS REAL)", column);
+        self.select = format!("CAST(MIN({}) AS {})", column, self.float64_sql_type());
         let sql = self.build_sql();
         let row: (Option<f64>,) = sqlx::query_as_with::<sqlx::Any, (Option<f64>,), _>(&sql, self.args)
             .fetch_one(&self.pool.pool)
@@ -1156,7 +1222,7 @@ where
         self.check_valid()?;
         validate_column_name(column, self.allowed_columns)
             .map_err(|e| sqlx::Error::Protocol(e.into()))?;
-        self.select = format!("CAST(MAX({}) AS REAL)", column);
+        self.select = format!("CAST(MAX({}) AS {})", column, self.float64_sql_type());
         let sql = self.build_sql();
         let row: (Option<f64>,) = sqlx::query_as_with::<sqlx::Any, (Option<f64>,), _>(&sql, self.args)
             .fetch_one(&self.pool.pool)
@@ -1164,16 +1230,8 @@ where
         Ok(row.0)
     }
 
-    /// Bangun string SQL otomatis disesuaikan dengan driver database.
-    fn build_sql(&self) -> String {
-        let mut sql = format!("SELECT {} FROM {}", self.select, self.table);
-
-        if !self.joins.is_empty() {
-            sql.push_str(" ");
-            sql.push_str(&self.joins.join(" "));
-        }
-
-        let soft_delete_clause = if !self.has_soft_deletes {
+    fn build_where_clause(&self, include_soft_deletes: bool) -> String {
+        let soft_delete_clause = if !include_soft_deletes || !self.has_soft_deletes {
             ""
         } else if self.only_trashed {
             "deleted_at IS NOT NULL"
@@ -1184,17 +1242,31 @@ where
         };
 
         if !self.wheres.is_empty() {
-            sql.push_str(" WHERE ");
-            sql.push_str(&self.wheres.join(" "));
             if !soft_delete_clause.is_empty() {
-                sql.push_str(&format!(" AND {}", soft_delete_clause));
+                format!(" WHERE ({}) AND {}", self.wheres.join(" "), soft_delete_clause)
+            } else {
+                format!(" WHERE {}", self.wheres.join(" "))
             }
         } else if !soft_delete_clause.is_empty() {
-            sql.push_str(&format!(" WHERE {}", soft_delete_clause));
+            format!(" WHERE {}", soft_delete_clause)
+        } else {
+            String::new()
+        }
+    }
+
+    /// Bangun string SQL otomatis disesuaikan dengan driver database.
+    fn build_sql(&self) -> String {
+        let mut sql = format!("SELECT {} FROM {}", self.select, self.table);
+
+        if !self.joins.is_empty() {
+            sql.push(' ');
+            sql.push_str(&self.joins.join(" "));
         }
 
-        if let Some(ref group) = self.group_by {
-            sql.push_str(&format!(" GROUP BY {}", group));
+        sql.push_str(&self.build_where_clause(true));
+
+        if !self.group_bys.is_empty() {
+            sql.push_str(&format!(" GROUP BY {}", self.group_bys.join(", ")));
         }
 
         if !self.havings.is_empty() {
@@ -1202,13 +1274,13 @@ where
             sql.push_str(&self.havings.join(" AND "));
         }
 
-        if let Some(ref order) = self.order_by {
-            sql.push_str(&format!(" ORDER BY {}", order));
+        if !self.order_bys.is_empty() {
+            sql.push_str(&format!(" ORDER BY {}", self.order_bys.join(", ")));
         }
 
         if self.pool.kind == crate::connection::DatabaseKind::Mssql {
             if self.limit.is_some() || self.offset.is_some() {
-                if self.order_by.is_none() {
+                if self.order_bys.is_empty() {
                     sql.push_str(" ORDER BY (SELECT NULL)");
                 }
                 let offset = self.offset.unwrap_or(0);

@@ -6,6 +6,21 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [0.2.3] - 2026-12-07
+
+### 🛡️ Audit & Hardening `QueryBuilder` (`src/orm.rs`)
+- **`where_in` Kosong (`1 = 0`)**: Daftar kosong pada `where_in(kolom, [])` kini menghasilkan `1 = 0` agar `.delete()` / `.get()` tidak mengenai seluruh tabel.
+- **Precedence `OR` + Soft Deletes**: Membungkus `self.wheres` dalam `(...)` sebelum `AND deleted_at IS NULL` / `IS NOT NULL` di `build_sql`, `paginate`, `update`, `delete`, `increment`, `decrement`, dan `restore`.
+- **`paginate()`**: Mengikat parameter filter via `query_scalar_with` dan menghormati `has_soft_deletes` / `with_trashed` / `only_trashed`.
+- **Unified Typed Binds (`self.args`)**: `update`, `increment`, `decrement`, `restore`, dan `chunk` kini memakai `self.args` dengan tipe asli (`i64`, `bool`, `f64`, `String`) menggantikan `where_bind_values: Vec<String>`.
+- **`where_group` & `or_where_group`**: Menambahkan pengelompokan kondisi `AND (...)` dan `OR (...)` di `QueryBuilder`.
+- **Multi-Kolom `order_by` & `group_by`**: Pemanggilan berantai kini mengakumulasi kolom (`Vec<String>`) alih-alih saling menimpa.
+- **Presisi 64-bit Agregat (`sum`/`avg`/`min`/`max`)**: Memakai `DOUBLE PRECISION` (Postgres/MSSQL), `DOUBLE` (MySQL), dan `REAL` (64-bit SQLite).
+- **`where_has` / `where_doesnt_have`**: Tidak lagi memaksa `deleted_at IS NULL` pada tabel relasi (menambahkan varian `where_has_active` / `where_doesnt_have_active`).
+- **Pengujian**: Menambahkan [tests/query_builder_audit_test.rs](tests/query_builder_audit_test.rs) (9/9 test `pakem-orm` lulus).
+
+---
+
 ## [0.2.2] - 2026-12-07
 
 ### 🛡️ Nilai `NULL` Non-`Option` & Decoding Numerik → `String` (`row_decoder`)
