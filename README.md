@@ -12,9 +12,8 @@ Standalone native async ORM for Rust — **Productivity · Performance · Safety
 ```rust
 use pakem_orm::prelude::*;
 use serde::{Deserialize, Serialize};
-use sqlx::FromRow;
 
-#[derive(Debug, Serialize, Deserialize, FromRow, Clone, Default, PakemModel)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PakemModel)]
 #[pakem(table = "users", crate = "::pakem_orm")]
 pub struct User {
     pub id: i64,
