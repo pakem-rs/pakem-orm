@@ -6,6 +6,21 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [0.3.1] - 2026-12-09
+
+### 🛡️ Keamanan 3 Lapis: Identifier 1–4 Bagian, Ekspresi SQL Bertipe & `on_raw`
+- **Lapis 1 — Tokenizer Identifier (`src/ident.rs`)**:
+  - Menambahkan `Ident` & `IdentPart` (`Bare`, `BracketQuoted` `[dbo]` dengan unescape `]]`, `DoubleQuoted` `"Skema"` dengan `""`, `BacktickQuoted` `` `db` `` dengan `` `` ``, dan `Wildcard` `*` khusus bagian akhir `SELECT`).
+  - Validasi batas bagian per dialek (3 bagian valid di MSSQL/PostgreSQL/MySQL; 4 bagian eksklusif MSSQL) serta `TableRef` (mendukung `dbo.pegawai AS p`, `dbo.pegawai p`, `[dbo].[pegawai] p`) dan pengecekan konsistensi alias.
+- **Lapis 2 — Ekspresi SQL Whitelist (`src/expr.rs`)**:
+  - Menambahkan `SqlType` (`Varchar`, `Nvarchar`, `Char`, `Int`, `BigInt`, `Decimal`, `Date`, `Bit`), `Func` (`Rtrim`, `Ltrim`, `Trim`, `Upper`, `Lower`, `Coalesce`, `Len`, `Substring`, `Concat`), `Expr`, serta helper ergonomis (`col`, `val`, `cast`, `rtrim`, `ltrim`, `trim`, `upper`, `lower`, `coalesce`, `len`, `substr`, `concat`).
+- **Lapis 3 & Integrasi Builder (`src/cond.rs`, `src/transaction.rs`, `src/orm.rs`, `src/model.rs`)**:
+  - `join`, `inner_join`, `left_join`, `right_join`, `join_op`, `on`, dan `or_on` kini menerima `impl Into<Expr>` (100% kompatibel mundur dengan `&str`).
+  - Menambahkan `on_raw(&'static str, binds)`, `where_expr`, `or_where_expr`, `select_expr`, `order_by_expr`, `to_sql()`, dan `to_sql_with_bindings()` dengan urutan bind `SELECT` -> `JOIN` -> `WHERE` -> `ORDER BY`.
+- **Pengujian**: Menambahkan [tests/expr_ident_matrix_test.rs](tests/expr_ident_matrix_test.rs) (40/40 test `pakem-orm` lolos).
+
+---
+
 ## [0.3.0] - 2026-12-09
 
 ### ✨ Phase 6: Condition Tree, Fluent JOIN, `Row`, & Kondisi Tambahan

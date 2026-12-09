@@ -3,11 +3,12 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use sqlx::{Any, Column, Row as _, Transaction as SqlxTransaction};
 use crate::cond::{
-    build_joins, compile_conditions_with_base, escape_like, parse_table_and_alias,
-    values_to_any_args, Compiled, Cond, Ident, JoinKind, JoinOn, JoinSpec, Joiner, OnRhs, Op,
-    Value,
+    build_joins_checked, compile_conditions_with_base, escape_like, parse_table_ref,
+    values_to_any_args, Compiled, Cond, Ident, JoinKind, JoinOn, JoinOnKind, JoinSpec, Joiner,
+    OnRhs, Op, Value,
 };
 use crate::connection::{DatabaseKind, DatabasePool};
+use crate::expr::Expr;
 use crate::row::Row;
 
 /// Jenis koneksi aktif di dalam transaksi.
@@ -297,12 +298,15 @@ impl Drop for Transaction {
 pub struct TableQueryBuilder {
     tx: Transaction,
     table: String,
+    table_key: String,
     base_alias: Option<String>,
     validation_error: Option<String>,
     select: String,
+    select_exprs: Vec<(Expr, Option<String>)>,
     conds: Vec<(Joiner, Cond)>,
     joins: Vec<JoinSpec>,
     order_by: Option<String>,
+    order_exprs: Vec<(Expr, &'static str)>,
     limit: Option<usize>,
     offset: Option<usize>,
     has_soft_deletes: bool,
@@ -312,27 +316,33 @@ pub struct TableQueryBuilder {
 
 impl TableQueryBuilder {
     pub fn new(tx: Transaction, table: &'static str) -> Self {
-        let (table_name, base_alias, validation_error) = match parse_table_and_alias(table) {
-            Ok((tbl_expr, alias)) => {
-                let raw_tbl = tbl_expr.split_whitespace().next().unwrap_or(table).to_string();
-                let alias_opt = if tbl_expr.contains(' ') {
-                    Some(alias)
-                } else {
-                    None
-                };
-                (raw_tbl, alias_opt, None)
+        let (table_name, table_key, base_alias, mut validation_error) = match parse_table_ref(table) {
+            Ok(tref) => {
+                let err = tref.validate_for_dialect(tx.kind()).err();
+                (
+                    tref.table_sql(),
+                    tref.table_ident.normalized_key(),
+                    tref.alias.map(|a| a.to_sql()),
+                    err,
+                )
             }
-            Err(e) => (table.to_string(), None, Some(e)),
+            Err(e) => (table.to_string(), table.to_ascii_lowercase(), None, Some(e)),
         };
+        if validation_error.is_none() && table_name.is_empty() {
+            validation_error = Some("Invalid SQL table identifier: empty".to_string());
+        }
         Self {
             tx,
             table: table_name,
+            table_key,
             base_alias,
             validation_error,
             select: "*".to_string(),
+            select_exprs: Vec::new(),
             conds: Vec::new(),
             joins: Vec::new(),
             order_by: None,
+            order_exprs: Vec::new(),
             limit: None,
             offset: None,
             has_soft_deletes: false,
@@ -390,9 +400,44 @@ impl TableQueryBuilder {
         self
     }
 
+    fn alias_map(&self) -> Vec<(String, String)> {
+        let mut map = Vec::new();
+        if let Some(ref alias) = self.base_alias {
+            map.push((self.table_key.clone(), alias.clone()));
+        }
+        for j in &self.joins {
+            if j.has_alias {
+                map.push((j.table_key.clone(), j.alias_or_table.clone()));
+            }
+        }
+        map
+    }
+
     /// Tentukan kolom yang akan diambil (default: "*")
     pub fn select(mut self, cols: &str) -> Self {
         self.select = cols.to_string();
+        self
+    }
+
+    /// Tambahkan ekspresi bertipe di `SELECT` dengan alias (`select_expr(trim("p.nama"), "nama")`).
+    pub fn select_expr(mut self, expr: impl Into<Expr>, alias: &str) -> Self {
+        let expr = expr.into();
+        if let Err(e) = expr.validate(self.tx.kind(), &[], true) {
+            self.record_error(e);
+            return self;
+        }
+        let alias_ident = match crate::ident::Ident::parse(alias, false) {
+            Ok(id) if id.parts.len() == 1 => id.to_sql(),
+            Ok(_) => {
+                self.record_error(format!("Alias SELECT harus 1 bagian: '{}'", alias));
+                return self;
+            }
+            Err(e) => {
+                self.record_error(e);
+                return self;
+            }
+        };
+        self.select_exprs.push((expr, Some(alias_ident)));
         self
     }
 
@@ -400,24 +445,21 @@ impl TableQueryBuilder {
         mut self,
         kind: JoinKind,
         table: &str,
-        left: &str,
+        left: impl Into<Expr>,
         operator: &str,
-        right: &str,
+        right: impl Into<Expr>,
     ) -> Self {
-        let (table_expr, alias_or_table) = match parse_table_and_alias(table) {
-            Ok(pair) => pair,
+        let tref = match parse_table_ref(table) {
+            Ok(t) => t,
             Err(e) => {
                 self.record_error(e);
                 return self;
             }
         };
-        let left_ident = match Ident::parse(left, &[]) {
-            Ok(id) => id,
-            Err(e) => {
-                self.record_error(e);
-                return self;
-            }
-        };
+        if let Err(e) = tref.validate_for_dialect(self.tx.kind()) {
+            self.record_error(e);
+            return self;
+        }
         let op = match Op::parse(operator) {
             Ok(op) => op,
             Err(e) => {
@@ -425,35 +467,41 @@ impl TableQueryBuilder {
                 return self;
             }
         };
-        let right_ident = match Ident::parse(right, &[]) {
-            Ok(id) => id,
-            Err(e) => {
-                self.record_error(e);
-                return self;
-            }
-        };
+        let left_expr = left.into();
+        let right_expr = right.into();
+        if let Err(e) = left_expr.validate(self.tx.kind(), &[], false) {
+            self.record_error(e);
+            return self;
+        }
+        if let Err(e) = right_expr.validate(self.tx.kind(), &[], false) {
+            self.record_error(e);
+            return self;
+        }
         self.joins.push(JoinSpec {
             kind,
-            table: table_expr,
-            alias_or_table,
+            table: tref.from_sql(),
+            table_key: tref.table_ident.normalized_key(),
+            alias_or_table: tref.alias_or_table_sql(),
+            has_alias: tref.alias.is_some(),
             ons: vec![JoinOn {
                 joiner: Joiner::And,
-                left: left_ident,
-                op,
-                rhs: OnRhs::Col(right_ident),
+                kind: JoinOnKind::Cmp {
+                    left: left_expr,
+                    op,
+                    rhs: OnRhs::Expr(right_expr),
+                },
             }],
         });
         self
     }
 
-    fn push_join_on_col(mut self, joiner: Joiner, left: &str, operator: &str, right: &str) -> Self {
-        let left_ident = match Ident::parse(left, &[]) {
-            Ok(id) => id,
-            Err(e) => {
-                self.record_error(e);
-                return self;
-            }
-        };
+    fn push_join_on_col(
+        mut self,
+        joiner: Joiner,
+        left: impl Into<Expr>,
+        operator: &str,
+        right: impl Into<Expr>,
+    ) -> Self {
         let op = match Op::parse(operator) {
             Ok(op) => op,
             Err(e) => {
@@ -461,13 +509,16 @@ impl TableQueryBuilder {
                 return self;
             }
         };
-        let right_ident = match Ident::parse(right, &[]) {
-            Ok(id) => id,
-            Err(e) => {
-                self.record_error(e);
-                return self;
-            }
-        };
+        let left_expr = left.into();
+        let right_expr = right.into();
+        if let Err(e) = left_expr.validate(self.tx.kind(), &[], false) {
+            self.record_error(e);
+            return self;
+        }
+        if let Err(e) = right_expr.validate(self.tx.kind(), &[], false) {
+            self.record_error(e);
+            return self;
+        }
         let Some(last) = self.joins.last_mut() else {
             self.record_error("on()/or_on() dipanggil sebelum ada join()".to_string());
             return self;
@@ -478,36 +529,49 @@ impl TableQueryBuilder {
         }
         last.ons.push(JoinOn {
             joiner,
-            left: left_ident,
-            op,
-            rhs: OnRhs::Col(right_ident),
+            kind: JoinOnKind::Cmp {
+                left: left_expr,
+                op,
+                rhs: OnRhs::Expr(right_expr),
+            },
         });
         self
     }
 
     /// Tambahkan INNER JOIN (`INNER JOIN <table> ON <left> = <right>`).
-    pub fn join(self, table: &str, left: &str, right: &str) -> Self {
+    pub fn join(self, table: &str, left: impl Into<Expr>, right: impl Into<Expr>) -> Self {
+        self.push_join_cmp(JoinKind::Inner, table, left, "=", right)
+    }
+
+    /// Alias eksplisit untuk `join` (`INNER JOIN <table> ON <left> = <right>`).
+    pub fn inner_join(self, table: &str, left: impl Into<Expr>, right: impl Into<Expr>) -> Self {
         self.push_join_cmp(JoinKind::Inner, table, left, "=", right)
     }
 
     /// Tambahkan LEFT JOIN (`LEFT JOIN <table> ON <left> = <right>`).
-    pub fn left_join(self, table: &str, left: &str, right: &str) -> Self {
+    pub fn left_join(self, table: &str, left: impl Into<Expr>, right: impl Into<Expr>) -> Self {
         self.push_join_cmp(JoinKind::Left, table, left, "=", right)
     }
 
     /// Tambahkan RIGHT JOIN (`RIGHT JOIN <table> ON <left> = <right>`).
-    pub fn right_join(self, table: &str, left: &str, right: &str) -> Self {
+    pub fn right_join(self, table: &str, left: impl Into<Expr>, right: impl Into<Expr>) -> Self {
         self.push_join_cmp(JoinKind::Right, table, left, "=", right)
     }
 
     /// Tambahkan CROSS JOIN tanpa klausa ON.
     pub fn cross_join(mut self, table: &str) -> Self {
-        match parse_table_and_alias(table) {
-            Ok((table_expr, alias_or_table)) => {
+        match parse_table_ref(table) {
+            Ok(tref) => {
+                if let Err(e) = tref.validate_for_dialect(self.tx.kind()) {
+                    self.record_error(e);
+                    return self;
+                }
                 self.joins.push(JoinSpec {
                     kind: JoinKind::Cross,
-                    table: table_expr,
-                    alias_or_table,
+                    table: tref.from_sql(),
+                    table_key: tref.table_ident.normalized_key(),
+                    alias_or_table: tref.alias_or_table_sql(),
+                    has_alias: tref.alias.is_some(),
                     ons: Vec::new(),
                 });
             }
@@ -517,18 +581,48 @@ impl TableQueryBuilder {
     }
 
     /// Tambahkan INNER JOIN dengan operator perbandingan kustom (`<`, `>=`, `!=`, dll.).
-    pub fn join_op(self, table: &str, left: &str, op: &str, right: &str) -> Self {
+    pub fn join_op(
+        self,
+        table: &str,
+        left: impl Into<Expr>,
+        op: &str,
+        right: impl Into<Expr>,
+    ) -> Self {
         self.push_join_cmp(JoinKind::Inner, table, left, op, right)
     }
 
     /// Tambahkan kondisi `AND <left> <op> <right>` pada JOIN terakhir.
-    pub fn on(self, left: &str, op: &str, right: &str) -> Self {
+    pub fn on(self, left: impl Into<Expr>, op: &str, right: impl Into<Expr>) -> Self {
         self.push_join_on_col(Joiner::And, left, op, right)
     }
 
     /// Tambahkan kondisi `OR <left> <op> <right>` pada JOIN terakhir.
-    pub fn or_on(self, left: &str, op: &str, right: &str) -> Self {
+    pub fn or_on(self, left: impl Into<Expr>, op: &str, right: impl Into<Expr>) -> Self {
         self.push_join_on_col(Joiner::Or, left, op, right)
+    }
+
+    /// Escape hatch statis untuk kondisi JOIN kompleks (`&'static str` mencegah `format!`).
+    pub fn on_raw(
+        mut self,
+        sql: &'static str,
+        binds: impl IntoIterator<Item = Value>,
+    ) -> Self {
+        let Some(last) = self.joins.last_mut() else {
+            self.record_error("on_raw() dipanggil sebelum ada join()".to_string());
+            return self;
+        };
+        if last.kind == JoinKind::Cross {
+            self.record_error("CROSS JOIN tidak mendukung klausa ON".to_string());
+            return self;
+        }
+        last.ons.push(JoinOn {
+            joiner: Joiner::And,
+            kind: JoinOnKind::Raw {
+                sql,
+                binds: binds.into_iter().collect(),
+            },
+        });
+        self
     }
 
     /// Tambahkan kondisi `AND <left> <op> <value>` dengan nilai bind pada JOIN terakhir.
@@ -557,9 +651,11 @@ impl TableQueryBuilder {
         }
         last.ons.push(JoinOn {
             joiner: Joiner::And,
-            left: left_ident,
-            op,
-            rhs: OnRhs::Val(value.into()),
+            kind: JoinOnKind::Cmp {
+                left: Expr::Col(left_ident.inner().clone()),
+                op,
+                rhs: OnRhs::Val(value.into()),
+            },
         });
         self
     }
@@ -578,12 +674,82 @@ impl TableQueryBuilder {
         match Ident::parse(&col_str, &[]) {
             Ok(left) => last.ons.push(JoinOn {
                 joiner: Joiner::And,
-                left,
-                op: Op::Eq,
-                rhs: OnRhs::IsNull(false),
+                kind: JoinOnKind::Cmp {
+                    left: Expr::Col(left.inner().clone()),
+                    op: Op::Eq,
+                    rhs: OnRhs::IsNull(false),
+                },
             }),
             Err(e) => self.record_error(e),
         }
+        self
+    }
+
+    /// Tambahkan kondisi WHERE berbasis `Expr` (`where_expr(trim("p.kode"), "=", val("A"))`).
+    pub fn where_expr(
+        self,
+        left: impl Into<Expr>,
+        operator: &str,
+        right: impl Into<Expr>,
+    ) -> Self {
+        self.push_where_expr(Joiner::And, left, operator, right)
+    }
+
+    /// Tambahkan kondisi OR WHERE berbasis `Expr`.
+    pub fn or_where_expr(
+        self,
+        left: impl Into<Expr>,
+        operator: &str,
+        right: impl Into<Expr>,
+    ) -> Self {
+        self.push_where_expr(Joiner::Or, left, operator, right)
+    }
+
+    fn push_where_expr(
+        mut self,
+        joiner: Joiner,
+        left: impl Into<Expr>,
+        operator: &str,
+        right: impl Into<Expr>,
+    ) -> Self {
+        let op = match Op::parse(operator) {
+            Ok(op) => op,
+            Err(e) => {
+                self.record_error(e);
+                return self;
+            }
+        };
+        let left_expr = left.into();
+        let right_expr = right.into();
+        if let Err(e) = left_expr.validate(self.tx.kind(), &[], false) {
+            self.record_error(e);
+            return self;
+        }
+        if let Err(e) = right_expr.validate(self.tx.kind(), &[], false) {
+            self.record_error(e);
+            return self;
+        }
+        self.conds
+            .push((joiner, Cond::ExprCmp(left_expr, op, right_expr)));
+        self
+    }
+
+    /// Tambahkan `ORDER BY` berbasis `Expr` (`order_by_expr(len("p.nama"), "DESC")`).
+    pub fn order_by_expr(mut self, expr: impl Into<Expr>, direction: &str) -> Self {
+        let expr = expr.into();
+        if let Err(e) = expr.validate(self.tx.kind(), &[], false) {
+            self.record_error(e);
+            return self;
+        }
+        let dir = match direction.trim().to_ascii_uppercase().as_str() {
+            "ASC" => "ASC",
+            "DESC" => "DESC",
+            _ => {
+                self.record_error(format!("Invalid ORDER BY direction: '{}'", direction));
+                return self;
+            }
+        };
+        self.order_exprs.push((expr, dir));
         self
     }
 
@@ -830,26 +996,66 @@ impl TableQueryBuilder {
         compile_conditions_with_base(&self.conds, soft_delete, qualify, self.tx.kind())
     }
 
-    /// Bangun query SELECT lengkap beserta bind values (`join_binds` -> `where_binds`).
-    fn compile_select(&self) -> Compiled {
+    /// Bangun query SELECT lengkap beserta bind values (`SELECT` -> `JOIN` -> `WHERE` -> `ORDER BY`).
+    fn compile_select_checked(&self) -> Result<Compiled, String> {
+        if let Some(ref msg) = self.validation_error {
+            return Err(msg.clone());
+        }
+        let dialect = self.tx.kind();
         let has_joins = !self.joins.is_empty();
         let base_ref = self.base_ref();
-        let select_clause = if has_joins && self.select == "*" {
+        let alias_map = self.alias_map();
+        let qualify = if has_joins { Some(base_ref) } else { None };
+        let mut binds = Vec::new();
+
+        // 1. SELECT (termasuk validasi alias & dialek pada select / select_expr)
+        let select_clause = if !self.select_exprs.is_empty() {
+            let mut cols = Vec::with_capacity(self.select_exprs.len());
+            for (expr, alias) in &self.select_exprs {
+                let (expr_sql, expr_binds) =
+                    expr.compile(dialect, &alias_map, qualify, alias.is_none())?;
+                binds.extend(expr_binds);
+                if let Some(a) = alias {
+                    cols.push(format!("{} AS {}", expr_sql, a));
+                } else {
+                    cols.push(expr_sql);
+                }
+            }
+            cols.join(", ")
+        } else if has_joins && self.select == "*" {
             format!("{}.*", base_ref)
         } else {
+            if self.select != "*" && !alias_map.is_empty() {
+                for raw_item in self.select.split(',') {
+                    let trimmed = raw_item.trim();
+                    if trimmed.is_empty() || trimmed.contains('(') {
+                        continue;
+                    }
+                    let col_part = trimmed
+                        .split_once(" AS ")
+                        .or_else(|| trimmed.split_once(" as "))
+                        .map(|(l, _)| l.trim())
+                        .unwrap_or(trimmed);
+                    if let Ok(ident) = crate::ident::Ident::parse(col_part, true) {
+                        ident.validate_for_dialect(dialect)?;
+                        ident.check_alias_consistency(&alias_map)?;
+                    }
+                }
+            }
             self.select.clone()
         };
 
         let mut sql = format!("SELECT {} FROM {}", select_clause, self.build_from_clause());
-        let mut binds = Vec::new();
 
+        // 2. JOIN
         if has_joins {
-            let compiled_joins = build_joins(&self.joins, self.tx.kind());
+            let compiled_joins = build_joins_checked(&self.joins, &alias_map, dialect)?;
             sql.push(' ');
             sql.push_str(&compiled_joins.sql);
             binds.extend(compiled_joins.binds);
         }
 
+        // 3. WHERE
         let compiled_where = self.compile_where(true);
         binds.extend(compiled_where.binds);
         if !compiled_where.sql.is_empty() {
@@ -857,6 +1063,8 @@ impl TableQueryBuilder {
             sql.push_str(&compiled_where.sql);
         }
 
+        // 4. ORDER BY
+        let mut order_parts = Vec::new();
         if let Some(ref ord) = self.order_by {
             let qualified_ord = if has_joins {
                 if let Some((col, dir)) = ord.split_once(' ') {
@@ -871,7 +1079,15 @@ impl TableQueryBuilder {
             } else {
                 ord.clone()
             };
-            sql.push_str(&format!(" ORDER BY {}", qualified_ord));
+            order_parts.push(qualified_ord);
+        }
+        for (expr, dir) in &self.order_exprs {
+            let (ord_sql, ord_binds) = expr.compile(dialect, &alias_map, qualify, false)?;
+            binds.extend(ord_binds);
+            order_parts.push(format!("{} {}", ord_sql, dir));
+        }
+        if !order_parts.is_empty() {
+            sql.push_str(&format!(" ORDER BY {}", order_parts.join(", ")));
         }
 
         if let Some(lim) = self.limit {
@@ -881,16 +1097,29 @@ impl TableQueryBuilder {
             sql.push_str(&format!(" OFFSET {}", off));
         }
 
-        Compiled {
+        Ok(Compiled {
             sql: self.tx.prepare_sql(&sql),
             binds,
-        }
+        })
+    }
+
+    /// Debugging: mengembalikan SQL final (error jika ada `Expr::Invalid` / pelanggaran alias atau dialek).
+    pub fn to_sql(&self) -> Result<String, sqlx::Error> {
+        self.compile_select_checked()
+            .map(|c| c.sql)
+            .map_err(sqlx::Error::Protocol)
+    }
+
+    /// Debugging: mengembalikan SQL final dan daftar bind values berurutan.
+    pub fn to_sql_with_bindings(&self) -> Result<(String, Vec<Value>), sqlx::Error> {
+        self.compile_select_checked()
+            .map(|c| (c.sql, c.binds))
+            .map_err(sqlx::Error::Protocol)
     }
 
     /// Ambil semua baris data sebagai `Vec<Row>`.
     pub async fn get(&self) -> Result<Vec<Row>, sqlx::Error> {
-        self.check_valid()?;
-        let compiled = self.compile_select();
+        let compiled = self.compile_select_checked().map_err(sqlx::Error::Protocol)?;
         let mut lock = self.tx.inner.lock().await;
         match &mut *lock {
             TxInner::Sqlx(opt) => {
@@ -1047,7 +1276,8 @@ impl TableQueryBuilder {
         let joins_clause = if self.joins.is_empty() {
             String::new()
         } else {
-            let compiled_joins = build_joins(&self.joins, self.tx.kind());
+            let compiled_joins = build_joins_checked(&self.joins, &self.alias_map(), self.tx.kind())
+                .map_err(sqlx::Error::Protocol)?;
             binds.extend(compiled_joins.binds);
             format!(" {}", compiled_joins.sql)
         };

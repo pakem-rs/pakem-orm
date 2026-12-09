@@ -424,8 +424,8 @@ pub trait Model:
             .select(&format!("{}.*", R::TABLE))
             .join(
                 &format!("{} AS p", pivot_table),
-                &format!("{}.id", R::TABLE),
-                &format!("p.{}", related_key),
+                format!("{}.id", R::TABLE),
+                format!("p.{}", related_key),
             )
             .filter(&format!("p.{}", foreign_key), "=", local_id)
             .get()

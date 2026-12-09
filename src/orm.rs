@@ -1,9 +1,10 @@
 use crate::cond::{
-    build_joins, compile_conditions, compile_conditions_with_base, escape_like,
-    parse_table_and_alias, values_to_any_args, Compiled, Cond, Ident, JoinKind, JoinOn, JoinSpec,
-    Joiner, OnRhs, Op, SubQuery, Value,
+    build_joins, compile_conditions, compile_conditions_with_base, escape_like, parse_table_ref,
+    values_to_any_args, Compiled, Cond, Ident, JoinKind, JoinOn, JoinOnKind, JoinSpec, Joiner,
+    OnRhs, Op, SubQuery, Value,
 };
 use crate::connection::{DatabaseKind, DatabasePool};
+use crate::expr::Expr;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
@@ -264,24 +265,21 @@ where
         mut self,
         kind: JoinKind,
         table: &str,
-        left: &str,
+        left: impl Into<Expr>,
         operator: &str,
-        right: &str,
+        right: impl Into<Expr>,
     ) -> Self {
-        let (table_expr, alias_or_table) = match parse_table_and_alias(table) {
-            Ok(pair) => pair,
+        let tref = match parse_table_ref(table) {
+            Ok(t) => t,
             Err(e) => {
                 self.record_error(e);
                 return self;
             }
         };
-        let left_ident = match Ident::parse(left, &[]) {
-            Ok(id) => id,
-            Err(e) => {
-                self.record_error(e);
-                return self;
-            }
-        };
+        if let Err(e) = tref.validate_for_dialect(self.pool.kind) {
+            self.record_error(e);
+            return self;
+        }
         let op = match Op::parse(operator) {
             Ok(op) => op,
             Err(e) => {
@@ -289,35 +287,41 @@ where
                 return self;
             }
         };
-        let right_ident = match Ident::parse(right, &[]) {
-            Ok(id) => id,
-            Err(e) => {
-                self.record_error(e);
-                return self;
-            }
-        };
+        let left_expr = left.into();
+        let right_expr = right.into();
+        if let Err(e) = left_expr.validate(self.pool.kind, &[], false) {
+            self.record_error(e);
+            return self;
+        }
+        if let Err(e) = right_expr.validate(self.pool.kind, &[], false) {
+            self.record_error(e);
+            return self;
+        }
         self.joins.push(JoinSpec {
             kind,
-            table: table_expr,
-            alias_or_table,
+            table: tref.from_sql(),
+            table_key: tref.table_ident.normalized_key(),
+            alias_or_table: tref.alias_or_table_sql(),
+            has_alias: tref.alias.is_some(),
             ons: vec![JoinOn {
                 joiner: Joiner::And,
-                left: left_ident,
-                op,
-                rhs: OnRhs::Col(right_ident),
+                kind: JoinOnKind::Cmp {
+                    left: left_expr,
+                    op,
+                    rhs: OnRhs::Expr(right_expr),
+                },
             }],
         });
         self
     }
 
-    fn push_join_on_col(mut self, joiner: Joiner, left: &str, operator: &str, right: &str) -> Self {
-        let left_ident = match Ident::parse(left, &[]) {
-            Ok(id) => id,
-            Err(e) => {
-                self.record_error(e);
-                return self;
-            }
-        };
+    fn push_join_on_col(
+        mut self,
+        joiner: Joiner,
+        left: impl Into<Expr>,
+        operator: &str,
+        right: impl Into<Expr>,
+    ) -> Self {
         let op = match Op::parse(operator) {
             Ok(op) => op,
             Err(e) => {
@@ -325,13 +329,16 @@ where
                 return self;
             }
         };
-        let right_ident = match Ident::parse(right, &[]) {
-            Ok(id) => id,
-            Err(e) => {
-                self.record_error(e);
-                return self;
-            }
-        };
+        let left_expr = left.into();
+        let right_expr = right.into();
+        if let Err(e) = left_expr.validate(self.pool.kind, &[], false) {
+            self.record_error(e);
+            return self;
+        }
+        if let Err(e) = right_expr.validate(self.pool.kind, &[], false) {
+            self.record_error(e);
+            return self;
+        }
         let Some(last) = self.joins.last_mut() else {
             self.record_error("on()/or_on() dipanggil sebelum ada join()".to_string());
             return self;
@@ -342,37 +349,50 @@ where
         }
         last.ons.push(JoinOn {
             joiner,
-            left: left_ident,
-            op,
-            rhs: OnRhs::Col(right_ident),
+            kind: JoinOnKind::Cmp {
+                left: left_expr,
+                op,
+                rhs: OnRhs::Expr(right_expr),
+            },
         });
         self
     }
 
     /// Tambahkan INNER JOIN (`INNER JOIN <table> ON <left> = <right>`).
     /// Contoh: `.join("posts AS p", "p.user_id", "users.id")`
-    pub fn join(self, table: &str, left: &str, right: &str) -> Self {
+    pub fn join(self, table: &str, left: impl Into<Expr>, right: impl Into<Expr>) -> Self {
+        self.push_join_cmp(JoinKind::Inner, table, left, "=", right)
+    }
+
+    /// Alias eksplisit untuk `join` (`INNER JOIN <table> ON <left> = <right>`).
+    pub fn inner_join(self, table: &str, left: impl Into<Expr>, right: impl Into<Expr>) -> Self {
         self.push_join_cmp(JoinKind::Inner, table, left, "=", right)
     }
 
     /// Tambahkan LEFT JOIN (`LEFT JOIN <table> ON <left> = <right>`).
-    pub fn left_join(self, table: &str, left: &str, right: &str) -> Self {
+    pub fn left_join(self, table: &str, left: impl Into<Expr>, right: impl Into<Expr>) -> Self {
         self.push_join_cmp(JoinKind::Left, table, left, "=", right)
     }
 
     /// Tambahkan RIGHT JOIN (`RIGHT JOIN <table> ON <left> = <right>`).
-    pub fn right_join(self, table: &str, left: &str, right: &str) -> Self {
+    pub fn right_join(self, table: &str, left: impl Into<Expr>, right: impl Into<Expr>) -> Self {
         self.push_join_cmp(JoinKind::Right, table, left, "=", right)
     }
 
     /// Tambahkan CROSS JOIN tanpa klausa ON.
     pub fn cross_join(mut self, table: &str) -> Self {
-        match parse_table_and_alias(table) {
-            Ok((table_expr, alias_or_table)) => {
+        match parse_table_ref(table) {
+            Ok(tref) => {
+                if let Err(e) = tref.validate_for_dialect(self.pool.kind) {
+                    self.record_error(e);
+                    return self;
+                }
                 self.joins.push(JoinSpec {
                     kind: JoinKind::Cross,
-                    table: table_expr,
-                    alias_or_table,
+                    table: tref.from_sql(),
+                    table_key: tref.table_ident.normalized_key(),
+                    alias_or_table: tref.alias_or_table_sql(),
+                    has_alias: tref.alias.is_some(),
                     ons: Vec::new(),
                 });
             }
@@ -382,18 +402,48 @@ where
     }
 
     /// Tambahkan INNER JOIN dengan operator perbandingan kustom (`<`, `>=`, `!=`, dll.).
-    pub fn join_op(self, table: &str, left: &str, op: &str, right: &str) -> Self {
+    pub fn join_op(
+        self,
+        table: &str,
+        left: impl Into<Expr>,
+        op: &str,
+        right: impl Into<Expr>,
+    ) -> Self {
         self.push_join_cmp(JoinKind::Inner, table, left, op, right)
     }
 
     /// Tambahkan kondisi `AND <left> <op> <right>` pada JOIN terakhir.
-    pub fn on(self, left: &str, op: &str, right: &str) -> Self {
+    pub fn on(self, left: impl Into<Expr>, op: &str, right: impl Into<Expr>) -> Self {
         self.push_join_on_col(Joiner::And, left, op, right)
     }
 
     /// Tambahkan kondisi `OR <left> <op> <right>` pada JOIN terakhir.
-    pub fn or_on(self, left: &str, op: &str, right: &str) -> Self {
+    pub fn or_on(self, left: impl Into<Expr>, op: &str, right: impl Into<Expr>) -> Self {
         self.push_join_on_col(Joiner::Or, left, op, right)
+    }
+
+    /// Escape hatch statis untuk kondisi JOIN kompleks (`&'static str` mencegah `format!`).
+    pub fn on_raw(
+        mut self,
+        sql: &'static str,
+        binds: impl IntoIterator<Item = Value>,
+    ) -> Self {
+        let Some(last) = self.joins.last_mut() else {
+            self.record_error("on_raw() dipanggil sebelum ada join()".to_string());
+            return self;
+        };
+        if last.kind == JoinKind::Cross {
+            self.record_error("CROSS JOIN tidak mendukung klausa ON".to_string());
+            return self;
+        }
+        last.ons.push(JoinOn {
+            joiner: Joiner::And,
+            kind: JoinOnKind::Raw {
+                sql,
+                binds: binds.into_iter().collect(),
+            },
+        });
+        self
     }
 
     /// Tambahkan kondisi `AND <left> <op> <value>` dengan nilai bind pada JOIN terakhir.
@@ -422,9 +472,11 @@ where
         }
         last.ons.push(JoinOn {
             joiner: Joiner::And,
-            left: left_ident,
-            op,
-            rhs: OnRhs::Val(value.into()),
+            kind: JoinOnKind::Cmp {
+                left: Expr::Col(left_ident.inner().clone()),
+                op,
+                rhs: OnRhs::Val(value.into()),
+            },
         });
         self
     }
@@ -443,12 +495,63 @@ where
         match Ident::parse(&col_str, &[]) {
             Ok(left) => last.ons.push(JoinOn {
                 joiner: Joiner::And,
-                left,
-                op: Op::Eq,
-                rhs: OnRhs::IsNull(false),
+                kind: JoinOnKind::Cmp {
+                    left: Expr::Col(left.inner().clone()),
+                    op: Op::Eq,
+                    rhs: OnRhs::IsNull(false),
+                },
             }),
             Err(e) => self.record_error(e),
         }
+        self
+    }
+
+    /// Tambahkan kondisi WHERE berbasis `Expr` (`where_expr(trim("p.kode"), "=", val("A"))`).
+    pub fn where_expr(
+        self,
+        left: impl Into<Expr>,
+        operator: &str,
+        right: impl Into<Expr>,
+    ) -> Self {
+        self.push_where_expr(Joiner::And, left, operator, right)
+    }
+
+    /// Tambahkan kondisi OR WHERE berbasis `Expr`.
+    pub fn or_where_expr(
+        self,
+        left: impl Into<Expr>,
+        operator: &str,
+        right: impl Into<Expr>,
+    ) -> Self {
+        self.push_where_expr(Joiner::Or, left, operator, right)
+    }
+
+    fn push_where_expr(
+        mut self,
+        joiner: Joiner,
+        left: impl Into<Expr>,
+        operator: &str,
+        right: impl Into<Expr>,
+    ) -> Self {
+        let op = match Op::parse(operator) {
+            Ok(op) => op,
+            Err(e) => {
+                self.record_error(e);
+                return self;
+            }
+        };
+        let left_expr = left.into();
+        let right_expr = right.into();
+        if let Err(e) = left_expr.validate(self.pool.kind, &[], false) {
+            self.record_error(e);
+            return self;
+        }
+        if let Err(e) = right_expr.validate(self.pool.kind, &[], false) {
+            self.record_error(e);
+            return self;
+        }
+        self.conds
+            .push((joiner, Cond::ExprCmp(left_expr, op, right_expr)));
         self
     }
 

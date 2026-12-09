@@ -1,10 +1,12 @@
 pub mod audit;
 pub mod cond;
 pub mod connection;
+pub mod expr;
 pub mod facade;
 pub mod factory;
 pub mod faker;
 pub mod grammar;
+pub mod ident;
 pub mod migration;
 pub mod model;
 pub mod mssql_adapter;
@@ -20,6 +22,10 @@ pub mod typed;
 
 pub use audit::{Audit, AuditLog, AuditRecordBuilder};
 pub use connection::{DatabaseKind, DatabasePool, Db};
+pub use expr::{
+    cast, coalesce, col, concat, len, lower, ltrim, rtrim, substr, trim, upper, val, Expr, Func,
+    SqlType, VarcharLen,
+};
 pub use facade::DB;
 pub use factory::{Factory, FactoryBuilder, HasFactory};
 pub use faker::Faker;
@@ -41,8 +47,9 @@ pub use tokio_postgres;
 /// `#[pakem(crate = "::pakem")]` memakai layout path yang identik.
 pub mod database {
     pub use crate::{
-        audit, cond, connection, facade, factory, faker, grammar, migration, model, mssql_adapter,
-        native, observer, orm, row, row_decoder, schema, seeder, transaction, typed,
+        audit, cond, connection, expr, facade, factory, faker, grammar, ident, migration, model,
+        mssql_adapter, native, observer, orm, row, row_decoder, schema, seeder, transaction,
+        typed,
     };
 }
 
@@ -50,6 +57,10 @@ pub mod prelude {
     pub use crate::audit::{Audit, AuditLog, AuditRecordBuilder};
     pub use crate::cond::{Compiled, Cond, Ident, Joiner, Op, SubQuery, Value};
     pub use crate::connection::{DatabaseKind, DatabasePool, Db};
+    pub use crate::expr::{
+        cast, coalesce, col, concat, len, lower, ltrim, rtrim, substr, trim, upper, val, Expr,
+        Func, SqlType, VarcharLen,
+    };
     pub use crate::facade::DB;
     pub use crate::factory::{Factory, FactoryBuilder, HasFactory};
     pub use crate::faker::Faker;

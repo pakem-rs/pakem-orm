@@ -256,53 +256,35 @@ impl Op {
     }
 }
 
-/// Identifier kolom/tabel yang sudah tervalidasi (`col` atau `table.col`).
+/// Identifier kolom/tabel yang sudah tervalidasi (1–4 bagian, bare atau quoted).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Ident(String);
+pub struct Ident {
+    sql: String,
+    inner: crate::ident::Ident,
+}
 
 impl Ident {
     pub fn parse(raw: &str, allowed: &[&str]) -> Result<Self, String> {
-        let trimmed = raw.trim();
-        let valid_part = |p: &str| {
-            let mut chars = p.chars();
-            let Some(first) = chars.next() else {
-                return false;
-            };
-            (first.is_ascii_alphabetic() || first == '_')
-                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-        };
-        let parts: Vec<&str> = trimmed.split('.').collect();
-        let is_valid = match parts.as_slice() {
-            [col] => valid_part(col),
-            [tbl, col] => valid_part(tbl) && valid_part(col),
-            _ => false,
-        };
-        if !is_valid {
-            return Err(format!("Invalid SQL column identifier: '{}'", raw));
-        }
-        if !allowed.is_empty() {
-            let col_only = parts.last().copied().unwrap_or(trimmed);
-            if !allowed.contains(&col_only) && !allowed.contains(&trimmed) {
-                return Err(format!(
-                    "Column '{}' is not in the model's allowed columns",
-                    raw
-                ));
-            }
-        }
-        Ok(Self(trimmed.to_string()))
+        let inner = crate::ident::Ident::parse_with_allowed(raw, allowed)?;
+        let sql = inner.to_sql();
+        Ok(Self { sql, inner })
     }
 
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.sql
+    }
+
+    pub fn inner(&self) -> &crate::ident::Ident {
+        &self.inner
     }
 
     pub fn qualify<'a>(&'a self, base_ref: Option<&str>) -> std::borrow::Cow<'a, str> {
-        match base_ref {
-            Some(base) if !base.is_empty() && !self.0.contains('.') => {
-                std::borrow::Cow::Owned(format!("{}.{}", base, self.0))
+        if self.inner.parts.len() == 1 {
+            if let Some(base) = base_ref.filter(|b| !b.is_empty()) {
+                return std::borrow::Cow::Owned(format!("{}.{}", base, self.sql));
             }
-            _ => std::borrow::Cow::Borrowed(&self.0),
         }
+        std::borrow::Cow::Borrowed(&self.sql)
     }
 }
 
@@ -319,6 +301,7 @@ pub enum Cond {
     Between(Ident, Value, Value, bool),
     Null(Ident, bool),
     Column(Ident, Op, Ident),
+    ExprCmp(crate::expr::Expr, Op, crate::expr::Expr),
     DateEq(Ident, Value),
     YearEq(Ident, i32),
     MonthEq(Ident, u32),
@@ -426,6 +409,15 @@ fn compile_cond(
                 op.as_sql(),
                 right.qualify(qualify_base)
             ));
+        }
+        Cond::ExprCmp(left, op, right) => {
+            if let Ok((l_sql, l_binds)) = left.compile(dialect, &[], qualify_base, false) {
+                if let Ok((r_sql, r_binds)) = right.compile(dialect, &[], qualify_base, false) {
+                    out.push_str(&format!("{} {} {}", l_sql, op.as_sql(), r_sql));
+                    binds.extend(l_binds);
+                    binds.extend(r_binds);
+                }
+            }
         }
         Cond::DateEq(col, val) => {
             let col_sql = col.qualify(qualify_base);
@@ -608,65 +600,57 @@ pub enum OnRhs {
     Col(Ident),
     Val(Value),
     IsNull(bool),
+    Expr(crate::expr::Expr),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum JoinOnKind {
+    Cmp {
+        left: crate::expr::Expr,
+        op: Op,
+        rhs: OnRhs,
+    },
+    Raw {
+        sql: &'static str,
+        binds: Vec<Value>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct JoinOn {
     pub joiner: Joiner,
-    pub left: Ident,
-    pub op: Op,
-    pub rhs: OnRhs,
+    pub kind: JoinOnKind,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct JoinSpec {
     pub kind: JoinKind,
     pub table: String,
+    pub table_key: String,
     pub alias_or_table: String,
+    pub has_alias: bool,
     pub ons: Vec<JoinOn>,
 }
 
-fn is_valid_ident_segment(part: &str) -> bool {
-    let mut chars = part.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    (first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
-/// Validasi nama tabel atau `tabel AS alias` sesuai pola
-/// `^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?( +(?i:as) +[A-Za-z_][A-Za-z0-9_]*)?$`.
-/// Mengembalikan `(table_expr, alias_or_table)`.
+/// Validasi nama tabel atau `tabel AS alias` / `tabel alias` (1–4 bagian, bare atau quoted).
+/// Mengembalikan `(from_expr, alias_or_table)`.
 pub fn parse_table_and_alias(raw: &str) -> Result<(String, String), String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("Invalid SQL table identifier: empty".to_string());
-    }
-    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-    let validate_table = |t: &str| {
-        let parts: Vec<&str> = t.split('.').collect();
-        match parts.as_slice() {
-            [tbl] => is_valid_ident_segment(tbl),
-            [schema, tbl] => is_valid_ident_segment(schema) && is_valid_ident_segment(tbl),
-            _ => false,
-        }
-    };
-    match tokens.as_slice() {
-        [tbl] if validate_table(tbl) => Ok(((*tbl).to_string(), (*tbl).to_string())),
-        [tbl, kw, alias]
-            if kw.eq_ignore_ascii_case("as")
-                && validate_table(tbl)
-                && is_valid_ident_segment(alias) =>
-        {
-            Ok((format!("{} AS {}", tbl, alias), (*alias).to_string()))
-        }
-        _ => Err(format!("Invalid SQL table or alias identifier: '{}'", raw)),
-    }
+    let parsed = crate::ident::TableRef::parse(raw)?;
+    Ok((parsed.from_sql(), parsed.alias_or_table_sql()))
 }
 
-/// Kompilasi daftar `JoinSpec` menjadi string SQL (`INNER JOIN ... ON ...`) dan daftar bind values.
-pub fn build_joins(joins: &[JoinSpec], dialect: DatabaseKind) -> Compiled {
+/// Parse referensi tabel lengkap termasuk `table_key` untuk pelacakan konsistensi alias.
+pub fn parse_table_ref(raw: &str) -> Result<crate::ident::TableRef, String> {
+    crate::ident::TableRef::parse(raw)
+}
+
+/// Kompilasi daftar `JoinSpec` menjadi string SQL (`INNER JOIN ... ON ...`) dan daftar bind values,
+/// sekaligus memvalidasi batas dialek dan aturan konsistensi alias.
+pub fn build_joins_checked(
+    joins: &[JoinSpec],
+    alias_map: &[(String, String)],
+    dialect: DatabaseKind,
+) -> Result<Compiled, String> {
     let mut sql = String::new();
     let mut binds = Vec::new();
 
@@ -686,42 +670,68 @@ pub fn build_joins(joins: &[JoinSpec], dialect: DatabaseKind) -> Compiled {
                     sql.push_str(on.joiner.as_sql());
                     sql.push(' ');
                 }
-                match &on.rhs {
-                    OnRhs::Col(right) => {
-                        sql.push_str(&format!(
-                            "{} {} {}",
-                            on.left.as_str(),
-                            on.op.as_sql(),
-                            right.as_str()
-                        ));
-                    }
-                    OnRhs::Val(val) => match (on.op, val) {
-                        (Op::Eq, Value::Null) => {
-                            sql.push_str(&format!("{} IS NULL", on.left.as_str()));
-                        }
-                        (Op::Ne, Value::Null) => {
-                            sql.push_str(&format!("{} IS NOT NULL", on.left.as_str()));
-                        }
-                        _ => {
-                            sql.push_str(&format!(
-                                "{} {} {}",
-                                on.left.as_str(),
-                                on.op.as_sql(),
-                                val.placeholder(dialect)
-                            ));
-                            if !matches!(val, Value::Null) {
-                                binds.push(val.clone());
+                match &on.kind {
+                    JoinOnKind::Cmp { left, op, rhs } => {
+                        let (left_sql, left_binds) = left.compile(dialect, alias_map, None, false)?;
+                        match rhs {
+                            OnRhs::Col(right) => {
+                                right.inner().validate_for_dialect(dialect)?;
+                                right.inner().check_alias_consistency(alias_map)?;
+                                sql.push_str(&format!("{} {} {}", left_sql, op.as_sql(), right.as_str()));
+                                binds.extend(left_binds);
+                            }
+                            OnRhs::Expr(right_expr) => {
+                                let (right_sql, right_binds) =
+                                    right_expr.compile(dialect, alias_map, None, false)?;
+                                sql.push_str(&format!("{} {} {}", left_sql, op.as_sql(), right_sql));
+                                binds.extend(left_binds);
+                                binds.extend(right_binds);
+                            }
+                            OnRhs::Val(val) => match (op, val) {
+                                (Op::Eq, Value::Null) => {
+                                    sql.push_str(&format!("{} IS NULL", left_sql));
+                                    binds.extend(left_binds);
+                                }
+                                (Op::Ne, Value::Null) => {
+                                    sql.push_str(&format!("{} IS NOT NULL", left_sql));
+                                    binds.extend(left_binds);
+                                }
+                                _ => {
+                                    sql.push_str(&format!(
+                                        "{} {} {}",
+                                        left_sql,
+                                        op.as_sql(),
+                                        val.placeholder(dialect)
+                                    ));
+                                    binds.extend(left_binds);
+                                    if !matches!(val, Value::Null) {
+                                        binds.push(val.clone());
+                                    }
+                                }
+                            },
+                            OnRhs::IsNull(is_not_null) => {
+                                let kw = if *is_not_null { "IS NOT NULL" } else { "IS NULL" };
+                                sql.push_str(&format!("{} {}", left_sql, kw));
+                                binds.extend(left_binds);
                             }
                         }
-                    },
-                    OnRhs::IsNull(is_not_null) => {
-                        let kw = if *is_not_null { "IS NOT NULL" } else { "IS NULL" };
-                        sql.push_str(&format!("{} {}", on.left.as_str(), kw));
+                    }
+                    JoinOnKind::Raw { sql: raw_sql, binds: raw_binds } => {
+                        sql.push_str(raw_sql);
+                        binds.extend(raw_binds.iter().cloned());
                     }
                 }
             }
         }
     }
 
-    Compiled { sql, binds }
+    Ok(Compiled { sql, binds })
+}
+
+/// Kompilasi daftar `JoinSpec` menjadi string SQL (`INNER JOIN ... ON ...`) dan daftar bind values.
+pub fn build_joins(joins: &[JoinSpec], dialect: DatabaseKind) -> Compiled {
+    build_joins_checked(joins, &[], dialect).unwrap_or(Compiled {
+        sql: String::new(),
+        binds: Vec::new(),
+    })
 }
