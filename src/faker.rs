@@ -208,13 +208,11 @@ impl Faker {
         let val = Self::rupiah_amount(min, max);
         let s = val.to_string();
         let mut result = String::new();
-        let mut count = 0;
-        for c in s.chars().rev() {
+        for (count, c) in s.chars().rev().enumerate() {
             if count > 0 && count % 3 == 0 {
                 result.push('.');
             }
             result.push(c);
-            count += 1;
         }
         format!("Rp {}", result.chars().rev().collect::<String>())
     }

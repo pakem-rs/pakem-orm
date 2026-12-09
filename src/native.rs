@@ -806,9 +806,10 @@ async fn fetch_where_in_i64<M: Model>(
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || b == b'_')
     {
-        return Err(sqlx::Error::Protocol(
-            format!("Invalid column identifier in batch_load: '{}'", column).into(),
-        ));
+        return Err(sqlx::Error::Protocol(format!(
+            "Invalid column identifier in batch_load: '{}'",
+            column
+        )));
     }
 
     #[cfg(feature = "postgres")]

@@ -91,7 +91,7 @@ pub trait Model:
         b.has_soft_deletes = Self::HAS_SOFT_DELETES;
         let clause = Self::select_clause(pool.kind);
         if clause != "*" {
-            b = b.select(clause);
+            b = b.with_default_select(clause);
         }
         b
     }
@@ -105,7 +105,7 @@ pub trait Model:
     /// Shortcut query WHERE column = value
     fn where_eq<'a, V>(pool: &'a DatabasePool, column: &'a str, value: V) -> QueryBuilder<'a, Self>
     where
-        V: 'a + Send + sqlx::Encode<'a, sqlx::Any> + sqlx::Type<sqlx::Any>,
+        V: Into<crate::cond::Value>,
     {
         Self::query(pool).where_eq(column, value)
     }
@@ -113,7 +113,7 @@ pub trait Model:
     /// Shortcut query WHERE column LIKE pattern
     fn where_like<'a, V>(pool: &'a DatabasePool, column: &'a str, pattern: V) -> QueryBuilder<'a, Self>
     where
-        V: 'a + Send + sqlx::Encode<'a, sqlx::Any> + sqlx::Type<sqlx::Any>,
+        V: Into<crate::cond::Value>,
     {
         Self::query(pool).where_like(column, pattern)
     }
@@ -419,15 +419,14 @@ pub trait Model:
     where
         R: Model,
     {
-        // SELECT tags.* FROM tags JOIN post_tag p ON tags.id = p.tag_id WHERE p.post_id = ?
+        // SELECT tags.* FROM tags INNER JOIN post_tag AS p ON tags.id = p.tag_id WHERE p.post_id = ?
         R::query(pool)
             .select(&format!("{}.*", R::TABLE))
-            .join(&format!(
-                "JOIN {} p ON {}.id = p.{}",
-                pivot_table,
-                R::TABLE,
-                related_key
-            ))
+            .join(
+                &format!("{} AS p", pivot_table),
+                &format!("{}.id", R::TABLE),
+                &format!("p.{}", related_key),
+            )
             .filter(&format!("p.{}", foreign_key), "=", local_id)
             .get()
             .await

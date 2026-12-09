@@ -6,6 +6,28 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [0.3.0] - 2026-12-09
+
+### ✨ Phase 6: Condition Tree, Fluent JOIN, `Row`, & Kondisi Tambahan
+- **Pohon Kondisi Terstruktur (`src/cond.rs`, WP3)**:
+  - Mengganti kondisi string (`wheres`/`args`) dengan AST `Cond`, `Value` (`Null`, `Bool`, `Int`, `Float`, `Text`, `Date`, `DateTime`, `Decimal`, `Uuid`), `Ident`, `Op`, `Joiner`, dan satu fungsi kompilasi `compile_conditions_with_base` dengan urutan placeholder & bind 100% sinkron.
+  - Menambahkan `to_sql_with_bindings()` serta placeholder `CAST` per dialek (SQLite, PostgreSQL, MySQL, MSSQL).
+- **Fluent JOIN & Multi-Table (`src/cond.rs`, `src/orm.rs`, `src/transaction.rs`, WP4)**:
+  - Menambahkan `JoinSpec` bersama pada `QueryBuilder` dan `TableQueryBuilder`: `from_as`, `join`, `left_join`, `right_join`, `cross_join`, `join_op`, `on`, `or_on`, `on_value`, `join_not_deleted`, dan `count_distinct`.
+  - Auto-qualify kolom tak berawalan, `deleted_at`, `order_by`, `group_by`, dan daftar kolom model saat ada `JOIN`; `paginate()` otomatis memakai `COUNT(DISTINCT <base>.id)`.
+  - Menolak `update`/`delete`/`force_delete`/`increment`/`decrement`/`restore` dengan `JOIN` serta mendeteksi kolom ganda di `TableQueryBuilder` dengan saran alias `AS`.
+- **`Row`, Pengambilan Data Ringkas & Helper `serde` (`src/row.rs`, `src/transaction.rs`, WP5)**:
+  - `TableQueryBuilder::get()`, `first()`, `Transaction::find()`, dan `Transaction::find_or_fail()` kini mengembalikan `Row` (`Deref<Target = serde_json::Value>` & `#[serde(transparent)]`).
+  - Menambahkan getter ketat (`str`, `string`, `text` auto-trim, `int`, `float`, `boolean`, `decimal`, `cast`) dan longgar (`opt_str`, `opt_int`, `str_or`, `int_or`), serta `first_or_fail`, `first_as`, `get_as`, `value_string`, `value_int`, `value_float`, `pluck_string`, `pluck_int`, dan `exists`.
+  - Menambahkan modul `pakem_orm::serde`: `trim`, `trim_opt`, `empty_as_none`, `bool_from_any`, `string_from_number`, `decimal_from_any`.
+  - **Breaking note**: Kode yang menulis anotasi tipe eksplisit `Vec<serde_json::Value>` untuk hasil `TableQueryBuilder::get()` perlu memakai `Vec<Row>` atau `.into_iter().map(Into::into)`.
+- **Kondisi Tambahan, Subquery, Relasi, Scope & Hasil (`src/orm.rs`, `src/transaction.rs`, WP6)**:
+  - Perbandingan & teks: `where_gt`/`gte`/`lt`/`lte`/`not`/`column` (+ `or_*`), `contains`/`starts_with`/`ends_with`/`search` dengan `escape_like` (`ESCAPE '\'`).
+  - Tanggal & subquery: `where_date` (mendukung `NaiveDate`), `where_year`, `where_month`, `where_exists`, `where_not_exists`, `where_in_query`, `where_not_in_query`.
+  - Relasi, scope, & hasil: `where_has_where` (`RelationFilter`), `has_count`, `when_some`, `scope`, `order_by_desc`, `latest_by`, `oldest_by`, `in_random_order`, `sort_by` (whitelist), `sole`, `sum_i64`, `sum_decimal`, `cursor_paginate` (`CursorPaginator`), `chunk_by_id`, dan `lock_for_update`.
+
+---
+
 ## [0.2.3] - 2026-12-07
 
 ### 🛡️ Audit & Hardening `QueryBuilder` (`src/orm.rs`)

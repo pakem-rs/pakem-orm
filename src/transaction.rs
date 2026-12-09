@@ -1,8 +1,14 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::Mutex;
-use sqlx::{Any, Column, Row, Transaction as SqlxTransaction};
+use sqlx::{Any, Column, Row as _, Transaction as SqlxTransaction};
+use crate::cond::{
+    build_joins, compile_conditions_with_base, escape_like, parse_table_and_alias,
+    values_to_any_args, Compiled, Cond, Ident, JoinKind, JoinOn, JoinSpec, Joiner, OnRhs, Op,
+    Value,
+};
 use crate::connection::{DatabaseKind, DatabasePool};
+use crate::row::Row;
 
 /// Jenis koneksi aktif di dalam transaksi.
 pub enum TxInner {
@@ -16,22 +22,57 @@ pub fn any_row_to_json(row: &sqlx::any::AnyRow) -> serde_json::Value {
     let mut map = serde_json::Map::new();
     for col in row.columns() {
         let name = col.name().to_string();
-        let val = if let Ok(v) = row.try_get::<i64, _>(name.as_str()) {
-            serde_json::Value::Number(v.into())
-        } else if let Ok(v) = row.try_get::<f64, _>(name.as_str()) {
-            serde_json::Number::from_f64(v)
-                .map(serde_json::Value::Number)
-                .unwrap_or(serde_json::Value::Null)
-        } else if let Ok(v) = row.try_get::<bool, _>(name.as_str()) {
-            serde_json::Value::Bool(v)
-        } else if let Ok(v) = row.try_get::<String, _>(name.as_str()) {
-            serde_json::Value::String(v)
-        } else {
-            serde_json::Value::Null
-        };
+        let val = any_col_to_json(row, &name);
         map.insert(name, val);
     }
     serde_json::Value::Object(map)
+}
+
+fn any_col_to_json(row: &sqlx::any::AnyRow, name: &str) -> serde_json::Value {
+    if let Ok(v) = row.try_get::<i64, _>(name) {
+        serde_json::Value::Number(v.into())
+    } else if let Ok(v) = row.try_get::<f64, _>(name) {
+        serde_json::Number::from_f64(v)
+            .map(serde_json::Value::Number)
+            .unwrap_or(serde_json::Value::Null)
+    } else if let Ok(v) = row.try_get::<bool, _>(name) {
+        serde_json::Value::Bool(v)
+    } else if let Ok(v) = row.try_get::<String, _>(name) {
+        serde_json::Value::String(v)
+    } else {
+        serde_json::Value::Null
+    }
+}
+
+/// Konversi `AnyRow` ke `serde_json::Value` dengan deteksi kolom ganda (error jika ada nama kolom duplikat).
+pub fn try_any_row_to_json(row: &sqlx::any::AnyRow) -> Result<serde_json::Value, sqlx::Error> {
+    let mut map = serde_json::Map::new();
+    for col in row.columns() {
+        let name = col.name().to_string();
+        if map.contains_key(&name) {
+            return Err(sqlx::Error::Protocol(format!(
+                "Kolom ganda '{}' ditemukan pada hasil query; gunakan alias kolom dengan AS (mis. SELECT a.{} AS a_{}, b.{} AS b_{})",
+                name, name, name, name, name
+            )));
+        }
+        let val = any_col_to_json(row, &name);
+        map.insert(name, val);
+    }
+    Ok(serde_json::Value::Object(map))
+}
+
+fn string_to_value(s: String) -> Value {
+    if let Ok(n) = s.parse::<i64>() {
+        Value::Int(n)
+    } else if let Ok(f) = s.parse::<f64>() {
+        Value::Float(f)
+    } else if s == "true" {
+        Value::Bool(true)
+    } else if s == "false" {
+        Value::Bool(false)
+    } else {
+        Value::Text(s)
+    }
 }
 
 /// Pakem Transaction Handle — representasi transaksi database ACID yang ergonomis,
@@ -213,12 +254,12 @@ impl Transaction {
 
     /// Cari satu baris data berdasarkan ID langsung dari nama tabel tanpa generic `<>`.
     /// Contoh: `let user = tx.find("users", 1).await?;`
-    pub async fn find(&self, table: &'static str, id: i64) -> Result<Option<serde_json::Value>, sqlx::Error> {
+    pub async fn find(&self, table: &'static str, id: i64) -> Result<Option<Row>, sqlx::Error> {
         self.table(table).where_eq("id", id).first().await
     }
 
     /// Cari satu baris data atau return Error RowNotFound jika tidak ada.
-    pub async fn find_or_fail(&self, table: &'static str, id: i64) -> Result<serde_json::Value, sqlx::Error> {
+    pub async fn find_or_fail(&self, table: &'static str, id: i64) -> Result<Row, sqlx::Error> {
         self.find(table, id)
             .await?
             .ok_or_else(|| sqlx::Error::RowNotFound)
@@ -255,10 +296,12 @@ impl Drop for Transaction {
 /// Query Builder khusus tabel yang sangat mudah diketik tanpa anotasi `<>`.
 pub struct TableQueryBuilder {
     tx: Transaction,
-    table: &'static str,
+    table: String,
+    base_alias: Option<String>,
+    validation_error: Option<String>,
     select: String,
-    wheres: Vec<String>,
-    bind_values: Vec<String>,
+    conds: Vec<(Joiner, Cond)>,
+    joins: Vec<JoinSpec>,
     order_by: Option<String>,
     limit: Option<usize>,
     offset: Option<usize>,
@@ -269,12 +312,26 @@ pub struct TableQueryBuilder {
 
 impl TableQueryBuilder {
     pub fn new(tx: Transaction, table: &'static str) -> Self {
+        let (table_name, base_alias, validation_error) = match parse_table_and_alias(table) {
+            Ok((tbl_expr, alias)) => {
+                let raw_tbl = tbl_expr.split_whitespace().next().unwrap_or(table).to_string();
+                let alias_opt = if tbl_expr.contains(' ') {
+                    Some(alias)
+                } else {
+                    None
+                };
+                (raw_tbl, alias_opt, None)
+            }
+            Err(e) => (table.to_string(), None, Some(e)),
+        };
         Self {
             tx,
-            table,
+            table: table_name,
+            base_alias,
+            validation_error,
             select: "*".to_string(),
-            wheres: Vec::new(),
-            bind_values: Vec::new(),
+            conds: Vec::new(),
+            joins: Vec::new(),
             order_by: None,
             limit: None,
             offset: None,
@@ -284,9 +341,249 @@ impl TableQueryBuilder {
         }
     }
 
+    fn record_error(&mut self, msg: String) {
+        if self.validation_error.is_none() {
+            self.validation_error = Some(msg);
+        }
+    }
+
+    fn check_valid(&self) -> Result<(), sqlx::Error> {
+        if let Some(ref msg) = self.validation_error {
+            return Err(sqlx::Error::Protocol(msg.clone()));
+        }
+        Ok(())
+    }
+
+    fn reject_join_mutation(&self, op_name: &str) -> Result<(), sqlx::Error> {
+        if !self.joins.is_empty() {
+            return Err(sqlx::Error::Protocol(format!(
+                "{} dengan JOIN tidak didukung; gunakan subquery where_in sebagai gantinya",
+                op_name
+            )));
+        }
+        Ok(())
+    }
+
+    fn base_ref(&self) -> &str {
+        self.base_alias.as_deref().unwrap_or(&self.table)
+    }
+
+    fn build_from_clause(&self) -> String {
+        match &self.base_alias {
+            Some(alias) => format!("{} AS {}", self.table, alias),
+            None => self.table.clone(),
+        }
+    }
+
+    /// Tetapkan alias untuk tabel utama (contoh: `.from_as("u")`).
+    #[allow(clippy::wrong_self_convention)]
+    pub fn from_as(mut self, alias: &str) -> Self {
+        let trimmed = alias.trim();
+        if trimmed.contains('.') {
+            self.record_error(format!("Invalid SQL alias identifier: '{}'", alias));
+            return self;
+        }
+        match Ident::parse(trimmed, &[]) {
+            Ok(_) => self.base_alias = Some(trimmed.to_string()),
+            Err(e) => self.record_error(e),
+        }
+        self
+    }
+
     /// Tentukan kolom yang akan diambil (default: "*")
     pub fn select(mut self, cols: &str) -> Self {
         self.select = cols.to_string();
+        self
+    }
+
+    fn push_join_cmp(
+        mut self,
+        kind: JoinKind,
+        table: &str,
+        left: &str,
+        operator: &str,
+        right: &str,
+    ) -> Self {
+        let (table_expr, alias_or_table) = match parse_table_and_alias(table) {
+            Ok(pair) => pair,
+            Err(e) => {
+                self.record_error(e);
+                return self;
+            }
+        };
+        let left_ident = match Ident::parse(left, &[]) {
+            Ok(id) => id,
+            Err(e) => {
+                self.record_error(e);
+                return self;
+            }
+        };
+        let op = match Op::parse(operator) {
+            Ok(op) => op,
+            Err(e) => {
+                self.record_error(e);
+                return self;
+            }
+        };
+        let right_ident = match Ident::parse(right, &[]) {
+            Ok(id) => id,
+            Err(e) => {
+                self.record_error(e);
+                return self;
+            }
+        };
+        self.joins.push(JoinSpec {
+            kind,
+            table: table_expr,
+            alias_or_table,
+            ons: vec![JoinOn {
+                joiner: Joiner::And,
+                left: left_ident,
+                op,
+                rhs: OnRhs::Col(right_ident),
+            }],
+        });
+        self
+    }
+
+    fn push_join_on_col(mut self, joiner: Joiner, left: &str, operator: &str, right: &str) -> Self {
+        let left_ident = match Ident::parse(left, &[]) {
+            Ok(id) => id,
+            Err(e) => {
+                self.record_error(e);
+                return self;
+            }
+        };
+        let op = match Op::parse(operator) {
+            Ok(op) => op,
+            Err(e) => {
+                self.record_error(e);
+                return self;
+            }
+        };
+        let right_ident = match Ident::parse(right, &[]) {
+            Ok(id) => id,
+            Err(e) => {
+                self.record_error(e);
+                return self;
+            }
+        };
+        let Some(last) = self.joins.last_mut() else {
+            self.record_error("on()/or_on() dipanggil sebelum ada join()".to_string());
+            return self;
+        };
+        if last.kind == JoinKind::Cross {
+            self.record_error("CROSS JOIN tidak mendukung klausa ON".to_string());
+            return self;
+        }
+        last.ons.push(JoinOn {
+            joiner,
+            left: left_ident,
+            op,
+            rhs: OnRhs::Col(right_ident),
+        });
+        self
+    }
+
+    /// Tambahkan INNER JOIN (`INNER JOIN <table> ON <left> = <right>`).
+    pub fn join(self, table: &str, left: &str, right: &str) -> Self {
+        self.push_join_cmp(JoinKind::Inner, table, left, "=", right)
+    }
+
+    /// Tambahkan LEFT JOIN (`LEFT JOIN <table> ON <left> = <right>`).
+    pub fn left_join(self, table: &str, left: &str, right: &str) -> Self {
+        self.push_join_cmp(JoinKind::Left, table, left, "=", right)
+    }
+
+    /// Tambahkan RIGHT JOIN (`RIGHT JOIN <table> ON <left> = <right>`).
+    pub fn right_join(self, table: &str, left: &str, right: &str) -> Self {
+        self.push_join_cmp(JoinKind::Right, table, left, "=", right)
+    }
+
+    /// Tambahkan CROSS JOIN tanpa klausa ON.
+    pub fn cross_join(mut self, table: &str) -> Self {
+        match parse_table_and_alias(table) {
+            Ok((table_expr, alias_or_table)) => {
+                self.joins.push(JoinSpec {
+                    kind: JoinKind::Cross,
+                    table: table_expr,
+                    alias_or_table,
+                    ons: Vec::new(),
+                });
+            }
+            Err(e) => self.record_error(e),
+        }
+        self
+    }
+
+    /// Tambahkan INNER JOIN dengan operator perbandingan kustom (`<`, `>=`, `!=`, dll.).
+    pub fn join_op(self, table: &str, left: &str, op: &str, right: &str) -> Self {
+        self.push_join_cmp(JoinKind::Inner, table, left, op, right)
+    }
+
+    /// Tambahkan kondisi `AND <left> <op> <right>` pada JOIN terakhir.
+    pub fn on(self, left: &str, op: &str, right: &str) -> Self {
+        self.push_join_on_col(Joiner::And, left, op, right)
+    }
+
+    /// Tambahkan kondisi `OR <left> <op> <right>` pada JOIN terakhir.
+    pub fn or_on(self, left: &str, op: &str, right: &str) -> Self {
+        self.push_join_on_col(Joiner::Or, left, op, right)
+    }
+
+    /// Tambahkan kondisi `AND <left> <op> <value>` dengan nilai bind pada JOIN terakhir.
+    pub fn on_value<V: Into<Value>>(mut self, left: &str, operator: &str, value: V) -> Self {
+        let left_ident = match Ident::parse(left, &[]) {
+            Ok(id) => id,
+            Err(e) => {
+                self.record_error(e);
+                return self;
+            }
+        };
+        let op = match Op::parse(operator) {
+            Ok(op) => op,
+            Err(e) => {
+                self.record_error(e);
+                return self;
+            }
+        };
+        let Some(last) = self.joins.last_mut() else {
+            self.record_error("on_value() dipanggil sebelum ada join()".to_string());
+            return self;
+        };
+        if last.kind == JoinKind::Cross {
+            self.record_error("CROSS JOIN tidak mendukung klausa ON".to_string());
+            return self;
+        }
+        last.ons.push(JoinOn {
+            joiner: Joiner::And,
+            left: left_ident,
+            op,
+            rhs: OnRhs::Val(value.into()),
+        });
+        self
+    }
+
+    /// Tambahkan `AND <alias_atau_tabel_terakhir>.deleted_at IS NULL` pada JOIN terakhir.
+    pub fn join_not_deleted(mut self) -> Self {
+        let Some(last) = self.joins.last_mut() else {
+            self.record_error("join_not_deleted() dipanggil sebelum ada join()".to_string());
+            return self;
+        };
+        if last.kind == JoinKind::Cross {
+            self.record_error("CROSS JOIN tidak mendukung join_not_deleted()".to_string());
+            return self;
+        }
+        let col_str = format!("{}.deleted_at", last.alias_or_table);
+        match Ident::parse(&col_str, &[]) {
+            Ok(left) => last.ons.push(JoinOn {
+                joiner: Joiner::And,
+                left,
+                op: Op::Eq,
+                rhs: OnRhs::IsNull(false),
+            }),
+            Err(e) => self.record_error(e),
+        }
         self
     }
 
@@ -312,8 +609,25 @@ impl TableQueryBuilder {
 
     /// Urutkan hasil query
     pub fn order_by(mut self, column: &str, direction: &str) -> Self {
-        self.order_by = Some(format!("{} {}", column, direction));
+        if let Err(e) = Ident::parse(column, &[]) {
+            self.record_error(e);
+            return self;
+        }
+        let dir = match direction.trim().to_ascii_uppercase().as_str() {
+            "ASC" => "ASC",
+            "DESC" => "DESC",
+            _ => {
+                self.record_error(format!("Invalid ORDER BY direction: '{}'", direction));
+                return self;
+            }
+        };
+        self.order_by = Some(format!("{} {}", column.trim(), dir));
         self
+    }
+
+    /// Shortcut `ORDER BY column DESC`.
+    pub fn order_by_desc(self, column: &str) -> Self {
+        self.order_by(column, "DESC")
     }
 
     /// Shortcut urutkan dari yang terbaru (created_at DESC)
@@ -338,96 +652,255 @@ impl TableQueryBuilder {
         self
     }
 
-    /// Filter WHERE column = value
-    pub fn where_eq<V: ToString>(mut self, column: &str, value: V) -> Self {
-        let prefix = if self.wheres.is_empty() { "" } else { "AND " };
-        self.wheres.push(format!("{}{} = ?", prefix, column));
-        self.bind_values.push(value.to_string());
+    fn push_cmp<V: ToString>(mut self, joiner: Joiner, column: &str, op: Op, value: V) -> Self {
+        match Ident::parse(column, &[]) {
+            Ok(ident) => {
+                self.conds
+                    .push((joiner, Cond::Cmp(ident, op, string_to_value(value.to_string()))));
+            }
+            Err(e) => self.record_error(e),
+        }
         self
+    }
+
+    /// Filter WHERE column = value
+    pub fn where_eq<V: ToString>(self, column: &str, value: V) -> Self {
+        self.push_cmp(Joiner::And, column, Op::Eq, value)
     }
 
     /// Filter WHERE column != value
-    pub fn where_ne<V: ToString>(mut self, column: &str, value: V) -> Self {
-        let prefix = if self.wheres.is_empty() { "" } else { "AND " };
-        self.wheres.push(format!("{}{} != ?", prefix, column));
-        self.bind_values.push(value.to_string());
-        self
+    pub fn where_ne<V: ToString>(self, column: &str, value: V) -> Self {
+        self.push_cmp(Joiner::And, column, Op::Ne, value)
     }
 
     /// Filter WHERE column LIKE pattern
-    pub fn where_like<V: ToString>(mut self, column: &str, pattern: V) -> Self {
-        let prefix = if self.wheres.is_empty() { "" } else { "AND " };
-        self.wheres.push(format!("{}{} LIKE ?", prefix, column));
-        self.bind_values.push(pattern.to_string());
-        self
+    pub fn where_like<V: ToString>(self, column: &str, pattern: V) -> Self {
+        self.push_cmp(Joiner::And, column, Op::Like, pattern)
     }
 
     /// Filter WHERE column IS NULL
     pub fn where_null(mut self, column: &str) -> Self {
-        let prefix = if self.wheres.is_empty() { "" } else { "AND " };
-        self.wheres.push(format!("{}{} IS NULL", prefix, column));
+        match Ident::parse(column, &[]) {
+            Ok(ident) => self.conds.push((Joiner::And, Cond::Null(ident, false))),
+            Err(e) => self.record_error(e),
+        }
         self
     }
 
     /// Filter WHERE column IS NOT NULL
     pub fn where_not_null(mut self, column: &str) -> Self {
-        let prefix = if self.wheres.is_empty() { "" } else { "AND " };
-        self.wheres.push(format!("{}{} IS NOT NULL", prefix, column));
+        match Ident::parse(column, &[]) {
+            Ok(ident) => self.conds.push((Joiner::And, Cond::Null(ident, true))),
+            Err(e) => self.record_error(e),
+        }
         self
     }
 
-    /// Bangun klausa SQL WHERE dengan memperhitungkan Smart Soft Deletes
-    fn build_where_clause(&self) -> String {
-        let mut wheres = self.wheres.clone();
-        if self.has_soft_deletes {
-            if self.only_trashed {
-                wheres.push("deleted_at IS NOT NULL".to_string());
-            } else if !self.with_trashed {
-                wheres.push("deleted_at IS NULL".to_string());
+    /// Filter WHERE column > value
+    pub fn where_gt<V: ToString>(self, column: &str, value: V) -> Self {
+        self.push_cmp(Joiner::And, column, Op::Gt, value)
+    }
+
+    /// Filter WHERE column >= value
+    pub fn where_gte<V: ToString>(self, column: &str, value: V) -> Self {
+        self.push_cmp(Joiner::And, column, Op::Gte, value)
+    }
+
+    /// Filter WHERE column < value
+    pub fn where_lt<V: ToString>(self, column: &str, value: V) -> Self {
+        self.push_cmp(Joiner::And, column, Op::Lt, value)
+    }
+
+    /// Filter WHERE column <= value
+    pub fn where_lte<V: ToString>(self, column: &str, value: V) -> Self {
+        self.push_cmp(Joiner::And, column, Op::Lte, value)
+    }
+
+    /// Filter `WHERE column LIKE '%escaped%' ESCAPE '\'`
+    pub fn contains(mut self, column: &str, needle: &str) -> Self {
+        match Ident::parse(column, &[]) {
+            Ok(ident) => self.conds.push((
+                Joiner::And,
+                Cond::LikeEscaped(ident, false, format!("%{}%", escape_like(needle))),
+            )),
+            Err(e) => self.record_error(e),
+        }
+        self
+    }
+
+    /// Filter `WHERE column LIKE 'escaped%' ESCAPE '\'`
+    pub fn starts_with(mut self, column: &str, prefix: &str) -> Self {
+        match Ident::parse(column, &[]) {
+            Ok(ident) => self.conds.push((
+                Joiner::And,
+                Cond::LikeEscaped(ident, false, format!("{}%", escape_like(prefix))),
+            )),
+            Err(e) => self.record_error(e),
+        }
+        self
+    }
+
+    /// Filter `WHERE column LIKE '%escaped' ESCAPE '\'`
+    pub fn ends_with(mut self, column: &str, suffix: &str) -> Self {
+        match Ident::parse(column, &[]) {
+            Ok(ident) => self.conds.push((
+                Joiner::And,
+                Cond::LikeEscaped(ident, false, format!("%{}", escape_like(suffix))),
+            )),
+            Err(e) => self.record_error(e),
+        }
+        self
+    }
+
+    /// Pencarian teks di beberapa kolom sekaligus: `AND (col1 LIKE ? OR col2 LIKE ?)`.
+    pub fn search(mut self, columns: &[&str], term: &str) -> Self {
+        if columns.is_empty() || term.is_empty() {
+            return self;
+        }
+        let pattern = format!("%{}%", escape_like(term));
+        let mut group = Vec::with_capacity(columns.len());
+        for col in columns {
+            match Ident::parse(col, &[]) {
+                Ok(ident) => group.push((Joiner::Or, Cond::LikeEscaped(ident, false, pattern.clone()))),
+                Err(e) => {
+                    self.record_error(e);
+                    return self;
+                }
             }
         }
+        self.conds.push((Joiner::And, Cond::Group(group)));
+        self
+    }
 
-        if !wheres.is_empty() {
-            format!(" WHERE {}", wheres.join(" AND "))
+    /// Grup kondisi `AND (...)`.
+    pub fn where_group<F>(mut self, f: F) -> Self
+    where
+        F: FnOnce(Self) -> Self,
+    {
+        let sub = Self::new(self.tx.clone(), "sub");
+        let sub = f(sub);
+        if let Some(err) = sub.validation_error {
+            self.record_error(err);
+            return self;
+        }
+        if !sub.conds.is_empty() {
+            self.conds.push((Joiner::And, Cond::Group(sub.conds)));
+        }
+        self
+    }
+
+    /// Terapkan filter kondisional jika `condition == true`.
+    pub fn when<F>(self, condition: bool, callback: F) -> Self
+    where
+        F: FnOnce(Self) -> Self,
+    {
+        if condition {
+            callback(self)
         } else {
-            String::new()
+            self
         }
     }
 
-    /// Bangun query SELECT lengkap
-    fn build_select_sql(&self) -> String {
-        let mut sql = format!("SELECT {} FROM {}{}", self.select, self.table, self.build_where_clause());
-        if let Some(ref ord) = self.order_by {
-            sql.push_str(&format!(" ORDER BY {}", ord));
+    /// Terapkan filter kondisional jika `opt` adalah `Some(v)`.
+    pub fn when_some<V, F>(self, opt: Option<V>, callback: F) -> Self
+    where
+        F: FnOnce(Self, V) -> Self,
+    {
+        match opt {
+            Some(v) => callback(self, v),
+            None => self,
         }
+    }
+
+    fn compile_where(&self, include_soft_deletes: bool) -> Compiled {
+        let qualify = if self.joins.is_empty() {
+            None
+        } else {
+            Some(self.base_ref())
+        };
+        let soft_delete = if !include_soft_deletes || !self.has_soft_deletes {
+            None
+        } else if self.only_trashed {
+            Some((qualify.unwrap_or(""), true))
+        } else if self.with_trashed {
+            None
+        } else {
+            Some((qualify.unwrap_or(""), false))
+        };
+        compile_conditions_with_base(&self.conds, soft_delete, qualify, self.tx.kind())
+    }
+
+    /// Bangun query SELECT lengkap beserta bind values (`join_binds` -> `where_binds`).
+    fn compile_select(&self) -> Compiled {
+        let has_joins = !self.joins.is_empty();
+        let base_ref = self.base_ref();
+        let select_clause = if has_joins && self.select == "*" {
+            format!("{}.*", base_ref)
+        } else {
+            self.select.clone()
+        };
+
+        let mut sql = format!("SELECT {} FROM {}", select_clause, self.build_from_clause());
+        let mut binds = Vec::new();
+
+        if has_joins {
+            let compiled_joins = build_joins(&self.joins, self.tx.kind());
+            sql.push(' ');
+            sql.push_str(&compiled_joins.sql);
+            binds.extend(compiled_joins.binds);
+        }
+
+        let compiled_where = self.compile_where(true);
+        binds.extend(compiled_where.binds);
+        if !compiled_where.sql.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&compiled_where.sql);
+        }
+
+        if let Some(ref ord) = self.order_by {
+            let qualified_ord = if has_joins {
+                if let Some((col, dir)) = ord.split_once(' ') {
+                    if !col.contains('.') {
+                        format!("{}.{} {}", base_ref, col, dir)
+                    } else {
+                        ord.clone()
+                    }
+                } else {
+                    ord.clone()
+                }
+            } else {
+                ord.clone()
+            };
+            sql.push_str(&format!(" ORDER BY {}", qualified_ord));
+        }
+
         if let Some(lim) = self.limit {
             sql.push_str(&format!(" LIMIT {}", lim));
         }
         if let Some(off) = self.offset {
             sql.push_str(&format!(" OFFSET {}", off));
         }
-        self.tx.prepare_sql(&sql)
+
+        Compiled {
+            sql: self.tx.prepare_sql(&sql),
+            binds,
+        }
     }
 
-    /// Ambil semua baris data sebagai Vec<serde_json::Value>
-    pub async fn get(&self) -> Result<Vec<serde_json::Value>, sqlx::Error> {
-        let sql = self.build_select_sql();
+    /// Ambil semua baris data sebagai `Vec<Row>`.
+    pub async fn get(&self) -> Result<Vec<Row>, sqlx::Error> {
+        self.check_valid()?;
+        let compiled = self.compile_select();
         let mut lock = self.tx.inner.lock().await;
         match &mut *lock {
             TxInner::Sqlx(opt) => {
                 if let Some(tx) = opt.as_mut() {
-                    let mut q = sqlx::query(&sql);
-                    for b in &self.bind_values {
-                        if let Ok(num) = b.parse::<i64>() {
-                            q = q.bind(num);
-                        } else if let Ok(flt) = b.parse::<f64>() {
-                            q = q.bind(flt);
-                        } else {
-                            q = q.bind(b);
-                        }
-                    }
-                    let rows = q.fetch_all(&mut **tx).await?;
-                    Ok(rows.iter().map(any_row_to_json).collect())
+                    let rows = sqlx::query_with(&compiled.sql, values_to_any_args(&compiled.binds))
+                        .fetch_all(&mut **tx)
+                        .await?;
+                    rows.iter()
+                        .map(|r| try_any_row_to_json(r).map(Row))
+                        .collect()
                 } else {
                     Err(sqlx::Error::Configuration("Transaksi sudah ditutup".into()))
                 }
@@ -435,13 +908,16 @@ impl TableQueryBuilder {
             #[cfg(feature = "mssql")]
             TxInner::Mssql(opt) => {
                 if let Some(conn) = opt.as_mut() {
-                    let stream = conn.simple_query(&sql).await.map_err(|e| {
+                    let stream = conn.simple_query(&compiled.sql).await.map_err(|e| {
                         sqlx::Error::Configuration(format!("Error query MSSQL: {}", e).into())
                     })?;
                     let rows = stream.into_first_result().await.map_err(|e| {
                         sqlx::Error::Configuration(format!("Error row MSSQL: {}", e).into())
                     })?;
-                    Ok(rows.iter().map(crate::mssql_adapter::row_to_json).collect())
+                    Ok(rows
+                        .iter()
+                        .map(|r| Row(crate::mssql_adapter::row_to_json(r)))
+                        .collect())
                 } else {
                     Err(sqlx::Error::Configuration("Transaksi sudah ditutup".into()))
                 }
@@ -449,8 +925,8 @@ impl TableQueryBuilder {
         }
     }
 
-    /// Ambil satu baris data pertama sebagai Option<serde_json::Value>
-    pub async fn first(&self) -> Result<Option<serde_json::Value>, sqlx::Error> {
+    /// Ambil satu baris data pertama sebagai `Option<Row>`.
+    pub async fn first(&self) -> Result<Option<Row>, sqlx::Error> {
         let mut items = self.get().await?;
         if items.is_empty() {
             Ok(None)
@@ -459,26 +935,145 @@ impl TableQueryBuilder {
         }
     }
 
+    /// Ambil satu baris data pertama atau kembalikan `sqlx::Error::RowNotFound`.
+    pub async fn first_or_fail(&self) -> Result<Row, sqlx::Error> {
+        self.first().await?.ok_or(sqlx::Error::RowNotFound)
+    }
+
+    /// Ambil satu baris data pertama dan konversi ke struct `T` melalui `serde`.
+    pub async fn first_as<T: serde::de::DeserializeOwned>(&self) -> Result<Option<T>, sqlx::Error> {
+        match self.first().await? {
+            Some(row) => row.cast::<T>().map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Ambil semua baris data dan konversi ke `Vec<T>` melalui `serde`.
+    pub async fn get_as<T: serde::de::DeserializeOwned>(&self) -> Result<Vec<T>, sqlx::Error> {
+        self.get().await?.into_iter().map(Row::cast::<T>).collect()
+    }
+
+    /// Ambil satu nilai string dari baris pertama pada kolom tertentu (`None` jika tidak ada baris atau `NULL`).
+    pub async fn value_string(&self, col: &str) -> Result<Option<String>, sqlx::Error> {
+        match self.first().await? {
+            Some(row) => {
+                if matches!(row.0.get(col), Some(serde_json::Value::Null)) {
+                    Ok(None)
+                } else {
+                    row.string(col).map(Some)
+                }
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Ambil satu nilai `i64` dari baris pertama pada kolom tertentu (`None` jika tidak ada baris atau `NULL`).
+    pub async fn value_int(&self, col: &str) -> Result<Option<i64>, sqlx::Error> {
+        match self.first().await? {
+            Some(row) => {
+                if matches!(row.0.get(col), Some(serde_json::Value::Null)) {
+                    Ok(None)
+                } else {
+                    row.int(col).map(Some)
+                }
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Ambil satu nilai `f64` dari baris pertama pada kolom tertentu (`None` jika tidak ada baris atau `NULL`).
+    pub async fn value_float(&self, col: &str) -> Result<Option<f64>, sqlx::Error> {
+        match self.first().await? {
+            Some(row) => {
+                if matches!(row.0.get(col), Some(serde_json::Value::Null)) {
+                    Ok(None)
+                } else {
+                    row.float(col).map(Some)
+                }
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Ambil seluruh nilai non-NULL dari satu kolom sebagai `Vec<String>`.
+    pub async fn pluck_string(&self, col: &str) -> Result<Vec<String>, sqlx::Error> {
+        let rows = self.get().await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            if !matches!(row.0.get(col), Some(serde_json::Value::Null)) {
+                out.push(row.string(col)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Ambil seluruh nilai non-NULL dari satu kolom sebagai `Vec<i64>`.
+    pub async fn pluck_int(&self, col: &str) -> Result<Vec<i64>, sqlx::Error> {
+        let rows = self.get().await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            if !matches!(row.0.get(col), Some(serde_json::Value::Null)) {
+                out.push(row.int(col)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Periksa apakah terdapat minimal satu baris yang cocok.
+    pub async fn exists(&self) -> Result<bool, sqlx::Error> {
+        Ok(self.count().await? > 0)
+    }
+
     /// Hitung jumlah baris data yang cocok dengan kriteria filter
     pub async fn count(&self) -> Result<i64, sqlx::Error> {
-        let sql = format!("SELECT COUNT(*) as count FROM {}{}", self.table, self.build_where_clause());
-        let sql = self.tx.prepare_sql(&sql);
+        self.count_expr("COUNT(*)").await
+    }
+
+    /// Hitung jumlah baris unik berdasarkan kolom tertentu (`COUNT(DISTINCT col)`).
+    pub async fn count_distinct(&self, column: &str) -> Result<i64, sqlx::Error> {
+        Ident::parse(column, &[]).map_err(sqlx::Error::Protocol)?;
+        let col = if !self.joins.is_empty() && !column.contains('.') {
+            format!("{}.{}", self.base_ref(), column.trim())
+        } else {
+            column.trim().to_string()
+        };
+        let expr = format!("COUNT(DISTINCT {})", col);
+        self.count_expr(&expr).await
+    }
+
+    async fn count_expr(&self, count_expr: &str) -> Result<i64, sqlx::Error> {
+        self.check_valid()?;
+        let mut binds = Vec::new();
+        let joins_clause = if self.joins.is_empty() {
+            String::new()
+        } else {
+            let compiled_joins = build_joins(&self.joins, self.tx.kind());
+            binds.extend(compiled_joins.binds);
+            format!(" {}", compiled_joins.sql)
+        };
+        let compiled_where = self.compile_where(true);
+        binds.extend(compiled_where.binds);
+        let where_clause = if compiled_where.sql.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", compiled_where.sql)
+        };
+        let raw_sql = format!(
+            "SELECT {} as count FROM {}{}{}",
+            count_expr,
+            self.build_from_clause(),
+            joins_clause,
+            where_clause
+        );
+        let sql = self.tx.prepare_sql(&raw_sql);
         let mut lock = self.tx.inner.lock().await;
         match &mut *lock {
             TxInner::Sqlx(opt) => {
                 if let Some(tx) = opt.as_mut() {
-                    let mut q = sqlx::query(&sql);
-                    for b in &self.bind_values {
-                        if let Ok(num) = b.parse::<i64>() {
-                            q = q.bind(num);
-                        } else if let Ok(flt) = b.parse::<f64>() {
-                            q = q.bind(flt);
-                        } else {
-                            q = q.bind(b);
-                        }
-                    }
-                    let row = q.fetch_one(&mut **tx).await?;
-                    let count: i64 = row.try_get(0).unwrap_or(0);
+                    let row = sqlx::query_with(&sql, values_to_any_args(&binds))
+                        .fetch_one(&mut **tx)
+                        .await?;
+                    let count: i64 = row.try_get(0)?;
                     Ok(count)
                 } else {
                     Err(sqlx::Error::Configuration("Transaksi sudah ditutup".into()))
@@ -495,28 +1090,30 @@ impl TableQueryBuilder {
 
     /// Kurangkan nilai kolom secara atomik di database (Laravel: decrement).
     pub async fn decrement(&self, column: &str, amount: i64) -> Result<u64, sqlx::Error> {
-        let where_clause = self.build_where_clause();
+        self.check_valid()?;
+        self.reject_join_mutation("decrement")?;
+        let compiled_where = self.compile_where(true);
+        let where_clause = if compiled_where.sql.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", compiled_where.sql)
+        };
         let raw_sql = format!(
             "UPDATE {} SET {} = {} - ?{}",
             self.table, column, column, where_clause
         );
         let sql = self.tx.prepare_sql(&raw_sql);
+        let mut all_binds = Vec::with_capacity(1 + compiled_where.binds.len());
+        all_binds.push(Value::Int(amount));
+        all_binds.extend(compiled_where.binds);
 
         let mut lock = self.tx.inner.lock().await;
         match &mut *lock {
             TxInner::Sqlx(opt) => {
                 if let Some(tx) = opt.as_mut() {
-                    let mut q = sqlx::query(&sql).bind(amount);
-                    for b in &self.bind_values {
-                        if let Ok(num) = b.parse::<i64>() {
-                            q = q.bind(num);
-                        } else if let Ok(flt) = b.parse::<f64>() {
-                            q = q.bind(flt);
-                        } else {
-                            q = q.bind(b);
-                        }
-                    }
-                    let res = q.execute(&mut **tx).await?;
+                    let res = sqlx::query_with(&sql, values_to_any_args(&all_binds))
+                        .execute(&mut **tx)
+                        .await?;
                     Ok(res.rows_affected())
                 } else {
                     Err(sqlx::Error::Configuration("Transaksi sudah ditutup".into()))
@@ -524,21 +1121,9 @@ impl TableQueryBuilder {
             }
             #[cfg(feature = "mssql")]
             TxInner::Mssql(_) => {
-                let where_mssql = if !self.wheres.is_empty() {
-                    let mut w = self.wheres.join(" ");
-                    for val in &self.bind_values {
-                        let safe_val = val.replace('\'', "''");
-                        if let Some(idx) = w.find('?') {
-                            w.replace_range(idx..idx + 1, &format!("'{}'", safe_val));
-                        }
-                    }
-                    format!(" WHERE {}", w)
-                } else {
-                    String::new()
-                };
                 let sql = format!(
                     "UPDATE {} SET {} = {} - {}{}",
-                    self.table, column, column, amount, where_mssql
+                    self.table, column, column, amount, where_clause
                 );
                 drop(lock);
                 self.tx.execute_raw(&sql).await
@@ -548,28 +1133,30 @@ impl TableQueryBuilder {
 
     /// Tambahkan nilai kolom secara atomik di database (Laravel: increment).
     pub async fn increment(&self, column: &str, amount: i64) -> Result<u64, sqlx::Error> {
-        let where_clause = self.build_where_clause();
+        self.check_valid()?;
+        self.reject_join_mutation("increment")?;
+        let compiled_where = self.compile_where(true);
+        let where_clause = if compiled_where.sql.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", compiled_where.sql)
+        };
         let raw_sql = format!(
             "UPDATE {} SET {} = {} + ?{}",
             self.table, column, column, where_clause
         );
         let sql = self.tx.prepare_sql(&raw_sql);
+        let mut all_binds = Vec::with_capacity(1 + compiled_where.binds.len());
+        all_binds.push(Value::Int(amount));
+        all_binds.extend(compiled_where.binds);
 
         let mut lock = self.tx.inner.lock().await;
         match &mut *lock {
             TxInner::Sqlx(opt) => {
                 if let Some(tx) = opt.as_mut() {
-                    let mut q = sqlx::query(&sql).bind(amount);
-                    for b in &self.bind_values {
-                        if let Ok(num) = b.parse::<i64>() {
-                            q = q.bind(num);
-                        } else if let Ok(flt) = b.parse::<f64>() {
-                            q = q.bind(flt);
-                        } else {
-                            q = q.bind(b);
-                        }
-                    }
-                    let res = q.execute(&mut **tx).await?;
+                    let res = sqlx::query_with(&sql, values_to_any_args(&all_binds))
+                        .execute(&mut **tx)
+                        .await?;
                     Ok(res.rows_affected())
                 } else {
                     Err(sqlx::Error::Configuration("Transaksi sudah ditutup".into()))
@@ -577,21 +1164,9 @@ impl TableQueryBuilder {
             }
             #[cfg(feature = "mssql")]
             TxInner::Mssql(_) => {
-                let where_mssql = if !self.wheres.is_empty() {
-                    let mut w = self.wheres.join(" ");
-                    for val in &self.bind_values {
-                        let safe_val = val.replace('\'', "''");
-                        if let Some(idx) = w.find('?') {
-                            w.replace_range(idx..idx + 1, &format!("'{}'", safe_val));
-                        }
-                    }
-                    format!(" WHERE {}", w)
-                } else {
-                    String::new()
-                };
                 let sql = format!(
                     "UPDATE {} SET {} = {} + {}{}",
-                    self.table, column, column, amount, where_mssql
+                    self.table, column, column, amount, where_clause
                 );
                 drop(lock);
                 self.tx.execute_raw(&sql).await
@@ -759,6 +1334,8 @@ impl TableQueryBuilder {
         K: AsRef<str>,
         V: ToString,
     {
+        self.check_valid()?;
+        self.reject_join_mutation("update")?;
         let pairs: Vec<(String, String)> = values
             .into_iter()
             .map(|(k, v)| (k.as_ref().to_string(), v.to_string()))
@@ -769,7 +1346,12 @@ impl TableQueryBuilder {
         }
 
         let set_clause: Vec<String> = pairs.iter().map(|(k, _)| format!("{} = ?", k)).collect();
-        let where_clause = self.build_where_clause();
+        let compiled_where = self.compile_where(true);
+        let where_clause = if compiled_where.sql.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", compiled_where.sql)
+        };
 
         let raw_sql = format!(
             "UPDATE {} SET {}{}",
@@ -778,31 +1360,19 @@ impl TableQueryBuilder {
             where_clause
         );
         let sql = self.tx.prepare_sql(&raw_sql);
+        let mut all_binds: Vec<Value> = pairs
+            .iter()
+            .map(|(_, val)| string_to_value(val.clone()))
+            .collect();
+        all_binds.extend(compiled_where.binds);
 
         let mut lock = self.tx.inner.lock().await;
         match &mut *lock {
             TxInner::Sqlx(opt) => {
                 if let Some(tx) = opt.as_mut() {
-                    let mut q = sqlx::query(&sql);
-                    for (_, val) in &pairs {
-                        if let Ok(num) = val.parse::<i64>() {
-                            q = q.bind(num);
-                        } else if let Ok(flt) = val.parse::<f64>() {
-                            q = q.bind(flt);
-                        } else {
-                            q = q.bind(val);
-                        }
-                    }
-                    for b in &self.bind_values {
-                        if let Ok(num) = b.parse::<i64>() {
-                            q = q.bind(num);
-                        } else if let Ok(flt) = b.parse::<f64>() {
-                            q = q.bind(flt);
-                        } else {
-                            q = q.bind(b);
-                        }
-                    }
-                    let res = q.execute(&mut **tx).await?;
+                    let res = sqlx::query_with(&sql, values_to_any_args(&all_binds))
+                        .execute(&mut **tx)
+                        .await?;
                     Ok(res.rows_affected())
                 } else {
                     Err(sqlx::Error::Configuration("Transaksi sudah ditutup".into()))
@@ -814,23 +1384,11 @@ impl TableQueryBuilder {
                     .iter()
                     .map(|(k, v)| format!("{} = '{}'", k, v.replace('\'', "''")))
                     .collect();
-                let where_mssql = if !self.wheres.is_empty() {
-                    let mut w = self.wheres.join(" ");
-                    for val in &self.bind_values {
-                        let safe_val = val.replace('\'', "''");
-                        if let Some(idx) = w.find('?') {
-                            w.replace_range(idx..idx + 1, &format!("'{}'", safe_val));
-                        }
-                    }
-                    format!(" WHERE {}", w)
-                } else {
-                    String::new()
-                };
                 let sql = format!(
                     "UPDATE {} SET {}{}",
                     self.table,
                     safe_sets.join(", "),
-                    where_mssql
+                    where_clause
                 );
                 drop(lock);
                 self.tx.execute_raw(&sql).await
@@ -841,8 +1399,15 @@ impl TableQueryBuilder {
     /// Hapus baris dari tabel. Jika `soft_deletes` aktif, set `deleted_at = CURRENT_TIMESTAMP`.
     /// Jika tidak aktif, lakukan penghapusan fisik permanen (`DELETE FROM`).
     pub async fn delete(&self) -> Result<u64, sqlx::Error> {
+        self.check_valid()?;
+        self.reject_join_mutation("delete")?;
         if self.has_soft_deletes {
-            let where_clause = self.build_where_clause();
+            let compiled_where = self.compile_where(true);
+            let where_clause = if compiled_where.sql.is_empty() {
+                String::new()
+            } else {
+                format!(" WHERE {}", compiled_where.sql)
+            };
             let raw_sql = format!("UPDATE {} SET deleted_at = CURRENT_TIMESTAMP{}", self.table, where_clause);
             let sql = self.tx.prepare_sql(&raw_sql);
 
@@ -850,17 +1415,9 @@ impl TableQueryBuilder {
             match &mut *lock {
                 TxInner::Sqlx(opt) => {
                     if let Some(tx) = opt.as_mut() {
-                        let mut q = sqlx::query(&sql);
-                        for b in &self.bind_values {
-                            if let Ok(num) = b.parse::<i64>() {
-                                q = q.bind(num);
-                            } else if let Ok(flt) = b.parse::<f64>() {
-                                q = q.bind(flt);
-                            } else {
-                                q = q.bind(b);
-                            }
-                        }
-                        let res = q.execute(&mut **tx).await?;
+                        let res = sqlx::query_with(&sql, values_to_any_args(&compiled_where.binds))
+                            .execute(&mut **tx)
+                            .await?;
                         Ok(res.rows_affected())
                     } else {
                         Err(sqlx::Error::Configuration("Transaksi sudah ditutup".into()))
@@ -879,9 +1436,14 @@ impl TableQueryBuilder {
 
     /// Pulihkan data yang terhapus sementara (Soft Delete Restore: set `deleted_at = NULL`).
     pub async fn restore(&self) -> Result<u64, sqlx::Error> {
-        let mut wheres = self.wheres.clone();
-        wheres.push("deleted_at IS NOT NULL".to_string());
-        let where_clause = format!(" WHERE {}", wheres.join(" AND "));
+        self.check_valid()?;
+        self.reject_join_mutation("restore")?;
+        let compiled_where = compile_conditions_with_base(&self.conds, Some(("", true)), None, self.tx.kind());
+        let where_clause = if compiled_where.sql.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", compiled_where.sql)
+        };
 
         let raw_sql = format!("UPDATE {} SET deleted_at = NULL{}", self.table, where_clause);
         let sql = self.tx.prepare_sql(&raw_sql);
@@ -890,17 +1452,9 @@ impl TableQueryBuilder {
         match &mut *lock {
             TxInner::Sqlx(opt) => {
                 if let Some(tx) = opt.as_mut() {
-                    let mut q = sqlx::query(&sql);
-                    for b in &self.bind_values {
-                        if let Ok(num) = b.parse::<i64>() {
-                            q = q.bind(num);
-                        } else if let Ok(flt) = b.parse::<f64>() {
-                            q = q.bind(flt);
-                        } else {
-                            q = q.bind(b);
-                        }
-                    }
-                    let res = q.execute(&mut **tx).await?;
+                    let res = sqlx::query_with(&sql, values_to_any_args(&compiled_where.binds))
+                        .execute(&mut **tx)
+                        .await?;
                     Ok(res.rows_affected())
                 } else {
                     Err(sqlx::Error::Configuration("Transaksi sudah ditutup".into()))
@@ -916,10 +1470,13 @@ impl TableQueryBuilder {
 
     /// Hapus fisik permanen dari database (Hard Delete).
     pub async fn force_delete(&self) -> Result<u64, sqlx::Error> {
-        let where_clause = if !self.wheres.is_empty() {
-            format!(" WHERE {}", self.wheres.join(" AND "))
-        } else {
+        self.check_valid()?;
+        self.reject_join_mutation("force_delete")?;
+        let compiled_where = self.compile_where(false);
+        let where_clause = if compiled_where.sql.is_empty() {
             String::new()
+        } else {
+            format!(" WHERE {}", compiled_where.sql)
         };
 
         let raw_sql = format!("DELETE FROM {}{}", self.table, where_clause);
@@ -929,17 +1486,9 @@ impl TableQueryBuilder {
         match &mut *lock {
             TxInner::Sqlx(opt) => {
                 if let Some(tx) = opt.as_mut() {
-                    let mut q = sqlx::query(&sql);
-                    for b in &self.bind_values {
-                        if let Ok(num) = b.parse::<i64>() {
-                            q = q.bind(num);
-                        } else if let Ok(flt) = b.parse::<f64>() {
-                            q = q.bind(flt);
-                        } else {
-                            q = q.bind(b);
-                        }
-                    }
-                    let res = q.execute(&mut **tx).await?;
+                    let res = sqlx::query_with(&sql, values_to_any_args(&compiled_where.binds))
+                        .execute(&mut **tx)
+                        .await?;
                     Ok(res.rows_affected())
                 } else {
                     Err(sqlx::Error::Configuration("Transaksi sudah ditutup".into()))
@@ -947,19 +1496,7 @@ impl TableQueryBuilder {
             }
             #[cfg(feature = "mssql")]
             TxInner::Mssql(_) => {
-                let where_mssql = if !self.wheres.is_empty() {
-                    let mut w = self.wheres.join(" ");
-                    for val in &self.bind_values {
-                        let safe_val = val.replace('\'', "''");
-                        if let Some(idx) = w.find('?') {
-                            w.replace_range(idx..idx + 1, &format!("'{}'", safe_val));
-                        }
-                    }
-                    format!(" WHERE {}", w)
-                } else {
-                    String::new()
-                };
-                let sql = format!("DELETE FROM {}{}", self.table, where_mssql);
+                let sql = format!("DELETE FROM {}{}", self.table, where_clause);
                 drop(lock);
                 self.tx.execute_raw(&sql).await
             }

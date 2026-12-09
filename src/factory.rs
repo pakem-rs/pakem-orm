@@ -47,11 +47,13 @@ pub trait Factory<M: Model + Send + Sync + 'static>: Send + Sync + Sized {
     }
 }
 
+type StateModifier<M> = Box<dyn Fn(&mut M) + Send + Sync>;
+
 /// FactoryBuilder — Mengelola modifier state, perulangan, dan eksekusi penyimpanan ke database.
 pub struct FactoryBuilder<M, F> {
     factory: F,
     count: usize,
-    states: Vec<Box<dyn Fn(&mut M) + Send + Sync>>,
+    states: Vec<StateModifier<M>>,
     _phantom: PhantomData<M>,
 }
 
