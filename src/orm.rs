@@ -1,6 +1,7 @@
 use crate::cond::{
     build_joins, compile_conditions, compile_conditions_with_base, escape_like, parse_table_ref,
-    values_to_any_args, Compiled, Cond, Ident, JoinKind, JoinOn, JoinOnKind, JoinSpec, Joiner,
+    values_to_any_args, values_to_native_args, Compiled, Cond, Ident, JoinKind, JoinOn, JoinOnKind,
+    JoinSpec, Joiner,
     OnRhs, Op, SubQuery, Value,
 };
 use crate::connection::{DatabaseKind, DatabasePool};
@@ -1739,10 +1740,7 @@ where
         let mut all_binds = Vec::with_capacity(1 + compiled.binds.len());
         all_binds.push(Value::Int(amount));
         all_binds.extend(compiled.binds);
-        let res = sqlx::query_with(&sql, values_to_any_args(&all_binds))
-            .execute(&self.pool.pool)
-            .await?;
-        Ok(res.rows_affected())
+        exec_native(self.pool, &sql, &all_binds).await
     }
 
     /// Kurangkan nilai suatu kolom secara atomik di database (Laravel: decrement)
@@ -1762,10 +1760,7 @@ where
         let mut all_binds = Vec::with_capacity(1 + compiled.binds.len());
         all_binds.push(Value::Int(amount));
         all_binds.extend(compiled.binds);
-        let res = sqlx::query_with(&sql, values_to_any_args(&all_binds))
-            .execute(&self.pool.pool)
-            .await?;
-        Ok(res.rows_affected())
+        exec_native(self.pool, &sql, &all_binds).await
     }
 
     /// Pulihkan record yang terhapus (Soft Delete Restore ala Laravel)
@@ -1780,10 +1775,7 @@ where
         };
         let sql = format!("UPDATE {} SET deleted_at = NULL{}", self.table, where_clause);
         let prepared_sql = self.pool.prepare_sql(&sql);
-        let res = sqlx::query_with(&prepared_sql, values_to_any_args(&compiled.binds))
-            .execute(&self.pool.pool)
-            .await?;
-        Ok(res.rows_affected())
+        exec_native(self.pool, &prepared_sql, &compiled.binds).await
     }
 
     /// Ambil satu kolom tertentu sebagai Vec<String> (Laravel: pluck)
@@ -1796,16 +1788,12 @@ where
         } else {
             column.to_string()
         };
-        self.select = format!("CAST({} AS TEXT)", col);
+        self.select = format!("CAST({} AS {})", col, self.text_sql_type());
         self.select_is_custom = true;
         let compiled = self.compile_select();
-        let rows: Vec<(Option<String>,)> = sqlx::query_as_with::<sqlx::Any, (Option<String>,), _>(
-            &compiled.sql,
-            values_to_any_args(&compiled.binds),
-        )
-        .fetch_all(&self.pool.pool)
-        .await?;
-        Ok(rows.into_iter().filter_map(|r| r.0).collect())
+        let rows: Vec<Option<String>> =
+            fetch_all_scalars_native(self.pool, &compiled.sql, &compiled.binds).await?;
+        Ok(rows.into_iter().flatten().collect())
     }
 
     /// Debugging: Mengambil string SQL yang dihasilkan.
@@ -1820,11 +1808,17 @@ where
     }
 
     /// Ambil semua record yang cocok.
-    pub async fn get(self) -> Result<Vec<T>, sqlx::Error>
+    pub async fn get(mut self) -> Result<Vec<T>, sqlx::Error>
     where
         T: crate::model::Model,
     {
         self.check_valid()?;
+        if !self.select_is_custom && self.select == "*" && self.joins.is_empty() {
+            let cols = T::select_clause(self.pool.kind);
+            if cols != "*" {
+                self.select = cols.to_string();
+            }
+        }
         let compiled = self.compile_select();
         if self.pool.kind == crate::connection::DatabaseKind::Mssql {
             let mut items = crate::mssql_adapter::query_models::<T>(self.pool, &compiled.sql).await?;
@@ -1834,10 +1828,7 @@ where
             return Ok(items);
         }
 
-        let mut items = sqlx::query_with::<sqlx::Any, _>(&compiled.sql, values_to_any_args(&compiled.binds))
-            .try_map(|row: sqlx::any::AnyRow| T::from_any_row(&row))
-            .fetch_all(&self.pool.pool)
-            .await?;
+        let mut items = fetch_models_native::<T>(self.pool, &compiled.sql, &compiled.binds).await?;
 
         // Jalankan Eager Loading jika ada relasi yang diminta
         for relation in self.eager_with {
@@ -1853,6 +1844,12 @@ where
         T: crate::model::Model,
     {
         self.check_valid()?;
+        if !self.select_is_custom && self.select == "*" && self.joins.is_empty() {
+            let cols = T::select_clause(self.pool.kind);
+            if cols != "*" {
+                self.select = cols.to_string();
+            }
+        }
         self.limit = Some(1);
         let compiled = self.compile_select();
 
@@ -1861,10 +1858,7 @@ where
             return crate::mssql_adapter::query_first::<T>(self.pool, &compiled.sql).await;
         }
 
-        sqlx::query_with::<sqlx::Any, _>(&compiled.sql, values_to_any_args(&compiled.binds))
-            .try_map(|row: sqlx::any::AnyRow| T::from_any_row(&row))
-            .fetch_optional(&self.pool.pool)
-            .await
+        fetch_optional_model_native::<T>(self.pool, &compiled.sql, &compiled.binds).await
     }
 
     /// Ambil record pertama yang cocok, atau buat baru dengan data yang diberikan jika tidak ditemukan.
@@ -2125,10 +2119,7 @@ where
         let mut all_binds: Vec<Value> = pairs.into_iter().map(|p| Value::Text(p.1)).collect();
         all_binds.extend(compiled_where.binds);
 
-        let res = sqlx::query_with(&prepared_sql, values_to_any_args(&all_binds))
-            .execute(&self.pool.pool)
-            .await?;
-        Ok(res.rows_affected())
+        exec_native(self.pool, &prepared_sql, &all_binds).await
     }
 
     /// Ambil record pertama yang cocok, atau return Error jika tidak ditemukan.
@@ -2158,13 +2149,7 @@ where
         self.offset = None;
         self.order_bys.clear();
         let compiled = self.compile_select();
-        let row: (i64,) = sqlx::query_as_with::<sqlx::Any, (i64,), _>(
-            &compiled.sql,
-            values_to_any_args(&compiled.binds),
-        )
-        .fetch_one(&self.pool.pool)
-        .await?;
-        Ok(row.0)
+        fetch_scalar_native::<i64>(self.pool, &compiled.sql, &compiled.binds).await
     }
 
     /// Hitung jumlah baris unik berdasarkan kolom tertentu (`COUNT(DISTINCT col)`).
@@ -2183,13 +2168,7 @@ where
         self.offset = None;
         self.order_bys.clear();
         let compiled = self.compile_select();
-        let row: (i64,) = sqlx::query_as_with::<sqlx::Any, (i64,), _>(
-            &compiled.sql,
-            values_to_any_args(&compiled.binds),
-        )
-        .fetch_one(&self.pool.pool)
-        .await?;
-        Ok(row.0)
+        fetch_scalar_native::<i64>(self.pool, &compiled.sql, &compiled.binds).await
     }
 
     /// Melakukan paginasi query dan mengembalikan `LengthAwarePaginator<T>`.
@@ -2235,10 +2214,7 @@ where
         );
         let count_sql = self.pool.prepare_sql(&count_sql);
 
-        let total: i64 =
-            sqlx::query_scalar_with(&count_sql, values_to_any_args(&count_binds))
-                .fetch_one(&self.pool.pool)
-                .await?;
+        let total: i64 = fetch_scalar_native::<i64>(self.pool, &count_sql, &count_binds).await?;
 
         self.limit = Some(per_page);
         self.offset = Some(offset);
@@ -2274,10 +2250,7 @@ where
             format!("DELETE FROM {}{}", self.table, where_clause)
         };
         let sql = self.pool.prepare_sql(&sql);
-        let res = sqlx::query_with(&sql, values_to_any_args(&compiled.binds))
-            .execute(&self.pool.pool)
-            .await?;
-        Ok(res.rows_affected())
+        exec_native(self.pool, &sql, &compiled.binds).await
     }
 
     /// Hard delete (permanen) semua record yang cocok dengan kriteria query.
@@ -2292,10 +2265,7 @@ where
         };
         let sql = format!("DELETE FROM {}{}", self.table, where_clause);
         let sql = self.pool.prepare_sql(&sql);
-        let res = sqlx::query_with(&sql, values_to_any_args(&compiled.binds))
-            .execute(&self.pool.pool)
-            .await?;
-        Ok(res.rows_affected())
+        exec_native(self.pool, &sql, &compiled.binds).await
     }
 
     /// Alias eksplisit untuk delete() (Soft Delete semua record yang cocok).
@@ -2311,6 +2281,16 @@ where
     /// Check if no matching rows exist.
     pub async fn doesnt_exist(self) -> Result<bool, sqlx::Error> {
         Ok(self.count().await? == 0)
+    }
+
+    #[inline]
+    fn text_sql_type(&self) -> &'static str {
+        match self.pool.kind {
+            crate::connection::DatabaseKind::Sqlite
+            | crate::connection::DatabaseKind::Postgres => "TEXT",
+            crate::connection::DatabaseKind::MySql => "CHAR",
+            crate::connection::DatabaseKind::Mssql => "VARCHAR(MAX)",
+        }
     }
 
     #[inline]
@@ -2331,13 +2311,7 @@ where
         self.select = format!("CAST(COALESCE(SUM({}), 0) AS {})", column, self.float64_sql_type());
         self.select_is_custom = true;
         let compiled = self.compile_select();
-        let row: (f64,) = sqlx::query_as_with::<sqlx::Any, (f64,), _>(
-            &compiled.sql,
-            values_to_any_args(&compiled.binds),
-        )
-        .fetch_one(&self.pool.pool)
-        .await?;
-        Ok(row.0)
+        fetch_scalar_native::<f64>(self.pool, &compiled.sql, &compiled.binds).await
     }
 
     /// Hitung AVG dari sebuah kolom.
@@ -2348,13 +2322,7 @@ where
         self.select = format!("CAST(COALESCE(AVG({}), 0) AS {})", column, self.float64_sql_type());
         self.select_is_custom = true;
         let compiled = self.compile_select();
-        let row: (f64,) = sqlx::query_as_with::<sqlx::Any, (f64,), _>(
-            &compiled.sql,
-            values_to_any_args(&compiled.binds),
-        )
-        .fetch_one(&self.pool.pool)
-        .await?;
-        Ok(row.0)
+        fetch_scalar_native::<f64>(self.pool, &compiled.sql, &compiled.binds).await
     }
 
     /// Cari MIN dari sebuah kolom.
@@ -2365,13 +2333,9 @@ where
         self.select = format!("CAST(MIN({}) AS {})", column, self.float64_sql_type());
         self.select_is_custom = true;
         let compiled = self.compile_select();
-        let row: (Option<f64>,) = sqlx::query_as_with::<sqlx::Any, (Option<f64>,), _>(
-            &compiled.sql,
-            values_to_any_args(&compiled.binds),
-        )
-        .fetch_one(&self.pool.pool)
-        .await?;
-        Ok(row.0)
+        let val: Option<Option<f64>> =
+            fetch_optional_scalar_native(self.pool, &compiled.sql, &compiled.binds).await?;
+        Ok(val.flatten())
     }
 
     /// Cari MAX dari sebuah kolom.
@@ -2382,13 +2346,9 @@ where
         self.select = format!("CAST(MAX({}) AS {})", column, self.float64_sql_type());
         self.select_is_custom = true;
         let compiled = self.compile_select();
-        let row: (Option<f64>,) = sqlx::query_as_with::<sqlx::Any, (Option<f64>,), _>(
-            &compiled.sql,
-            values_to_any_args(&compiled.binds),
-        )
-        .fetch_one(&self.pool.pool)
-        .await?;
-        Ok(row.0)
+        let val: Option<Option<f64>> =
+            fetch_optional_scalar_native(self.pool, &compiled.sql, &compiled.binds).await?;
+        Ok(val.flatten())
     }
 
     /// Ambil tepat satu baris. Error `RowNotFound` jika 0 baris, `Protocol` jika > 1 baris.
@@ -2422,14 +2382,9 @@ where
         self.select_is_custom = true;
         self.limit = Some(1);
         let compiled = self.compile_select();
-        let row: Option<(Option<String>,)> =
-            sqlx::query_as_with::<sqlx::Any, (Option<String>,), _>(
-                &compiled.sql,
-                values_to_any_args(&compiled.binds),
-            )
-            .fetch_optional(&self.pool.pool)
-            .await?;
-        Ok(row.and_then(|r| r.0))
+        let row: Option<Option<String>> =
+            fetch_optional_scalar_native(self.pool, &compiled.sql, &compiled.binds).await?;
+        Ok(row.flatten())
     }
 
     /// Ambil satu nilai `i64` dari baris pertama pada kolom tertentu (`None` jika tidak ada atau `NULL`).
@@ -2446,14 +2401,9 @@ where
         self.select_is_custom = true;
         self.limit = Some(1);
         let compiled = self.compile_select();
-        let row: Option<(Option<i64>,)> =
-            sqlx::query_as_with::<sqlx::Any, (Option<i64>,), _>(
-                &compiled.sql,
-                values_to_any_args(&compiled.binds),
-            )
-            .fetch_optional(&self.pool.pool)
-            .await?;
-        Ok(row.and_then(|r| r.0))
+        let row: Option<Option<i64>> =
+            fetch_optional_scalar_native(self.pool, &compiled.sql, &compiled.binds).await?;
+        Ok(row.flatten())
     }
 
     /// Ambil satu nilai `f64` dari baris pertama pada kolom tertentu (`None` jika tidak ada atau `NULL`).
@@ -2470,14 +2420,9 @@ where
         self.select_is_custom = true;
         self.limit = Some(1);
         let compiled = self.compile_select();
-        let row: Option<(Option<f64>,)> =
-            sqlx::query_as_with::<sqlx::Any, (Option<f64>,), _>(
-                &compiled.sql,
-                values_to_any_args(&compiled.binds),
-            )
-            .fetch_optional(&self.pool.pool)
-            .await?;
-        Ok(row.and_then(|r| r.0))
+        let row: Option<Option<f64>> =
+            fetch_optional_scalar_native(self.pool, &compiled.sql, &compiled.binds).await?;
+        Ok(row.flatten())
     }
 
     /// Ambil satu kolom bertipe `i64` sebagai `Vec<i64>` (Laravel: pluck).
@@ -2493,14 +2438,9 @@ where
         self.select = col;
         self.select_is_custom = true;
         let compiled = self.compile_select();
-        let rows: Vec<(Option<i64>,)> =
-            sqlx::query_as_with::<sqlx::Any, (Option<i64>,), _>(
-                &compiled.sql,
-                values_to_any_args(&compiled.binds),
-            )
-            .fetch_all(&self.pool.pool)
-            .await?;
-        Ok(rows.into_iter().filter_map(|r| r.0).collect())
+        let rows: Vec<Option<i64>> =
+            fetch_all_scalars_native(self.pool, &compiled.sql, &compiled.binds).await?;
+        Ok(rows.into_iter().flatten().collect())
     }
 
     /// Hitung SUM sebagai `i64`.
@@ -2511,13 +2451,7 @@ where
         self.select = format!("COALESCE(SUM({}), 0)", column);
         self.select_is_custom = true;
         let compiled = self.compile_select();
-        let row: (i64,) = sqlx::query_as_with::<sqlx::Any, (i64,), _>(
-            &compiled.sql,
-            values_to_any_args(&compiled.binds),
-        )
-        .fetch_one(&self.pool.pool)
-        .await?;
-        Ok(row.0)
+        fetch_scalar_native::<i64>(self.pool, &compiled.sql, &compiled.binds).await
     }
 
     /// Hitung SUM sebagai `Decimal` (presisi tinggi, tanpa kehilangan desimal).
@@ -2525,17 +2459,16 @@ where
         self.check_valid()?;
         validate_column_name(column, self.allowed_columns)
             .map_err(sqlx::Error::Protocol)?;
-        self.select = format!("CAST(COALESCE(SUM({}), 0) AS TEXT)", column);
+        self.select = format!(
+            "CAST(COALESCE(SUM({}), 0) AS {})",
+            column,
+            self.text_sql_type()
+        );
         self.select_is_custom = true;
         let compiled = self.compile_select();
-        let row: (String,) = sqlx::query_as_with::<sqlx::Any, (String,), _>(
-            &compiled.sql,
-            values_to_any_args(&compiled.binds),
-        )
-        .fetch_one(&self.pool.pool)
-        .await?;
-        Decimal::from_str(row.0.trim())
-            .map_err(|e| sqlx::Error::Decode(format!("Gagal parse sum_decimal '{}': {}", row.0, e).into()))
+        let val = fetch_scalar_native::<String>(self.pool, &compiled.sql, &compiled.binds).await?;
+        Decimal::from_str(val.trim())
+            .map_err(|e| sqlx::Error::Decode(format!("Gagal parse sum_decimal '{}': {}", val, e).into()))
     }
 
     /// Keyset / Cursor pagination berbasis kolom integer (mis. `"id"`), jauh lebih cepat dari `OFFSET` untuk tabel besar.
@@ -2889,4 +2822,419 @@ fn qualify_model_select_clause(clause: &str, base_ref: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+async fn exec_native(pool: &DatabasePool, sql: &str, binds: &[Value]) -> Result<u64, sqlx::Error> {
+    #[cfg(feature = "mysql")]
+    if pool.kind == crate::connection::DatabaseKind::MySql {
+        if let Some(mysql) = pool.mysql() {
+            let res = sqlx::query_with(sql, values_to_native_args::<sqlx::MySql>(binds))
+                .execute(mysql)
+                .await?;
+            return Ok(res.rows_affected());
+        }
+    }
+    #[cfg(feature = "postgres")]
+    if pool.kind == crate::connection::DatabaseKind::Postgres {
+        if let Some(pg) = pool.pg() {
+            let res = sqlx::query_with(sql, values_to_native_args::<sqlx::Postgres>(binds))
+                .execute(pg)
+                .await?;
+            return Ok(res.rows_affected());
+        }
+    }
+    #[cfg(feature = "sqlite")]
+    if pool.kind == crate::connection::DatabaseKind::Sqlite {
+        if let Some(sqlite) = pool.sqlite() {
+            let res = sqlx::query_with(sql, values_to_native_args::<sqlx::Sqlite>(binds))
+                .execute(sqlite)
+                .await?;
+            return Ok(res.rows_affected());
+        }
+    }
+    let res = sqlx::query_with(sql, values_to_any_args(binds))
+        .execute(&pool.pool)
+        .await?;
+    Ok(res.rows_affected())
+}
+
+async fn fetch_models_native<T: crate::model::Model>(
+    pool: &DatabasePool,
+    sql: &str,
+    binds: &[Value],
+) -> Result<Vec<T>, sqlx::Error> {
+    #[cfg(feature = "mysql")]
+    if pool.kind == crate::connection::DatabaseKind::MySql {
+        if let Some(mysql) = pool.mysql() {
+            return sqlx::query_with::<sqlx::MySql, _>(
+                sql,
+                values_to_native_args::<sqlx::MySql>(binds),
+            )
+            .try_map(|row: sqlx::mysql::MySqlRow| T::from_mysql_row(&row))
+            .fetch_all(mysql)
+            .await;
+        }
+    }
+    #[cfg(feature = "postgres")]
+    if pool.kind == crate::connection::DatabaseKind::Postgres {
+        if let Some(pg) = pool.pg() {
+            return sqlx::query_with::<sqlx::Postgres, _>(
+                sql,
+                values_to_native_args::<sqlx::Postgres>(binds),
+            )
+            .try_map(|row: sqlx::postgres::PgRow| T::from_pg_row(&row))
+            .fetch_all(pg)
+            .await;
+        }
+    }
+    #[cfg(feature = "sqlite")]
+    if pool.kind == crate::connection::DatabaseKind::Sqlite {
+        if let Some(sqlite) = pool.sqlite() {
+            return sqlx::query_with::<sqlx::Sqlite, _>(
+                sql,
+                values_to_native_args::<sqlx::Sqlite>(binds),
+            )
+            .try_map(|row: sqlx::sqlite::SqliteRow| T::from_sqlite_row(&row))
+            .fetch_all(sqlite)
+            .await;
+        }
+    }
+    sqlx::query_with::<sqlx::Any, _>(sql, values_to_any_args(binds))
+        .try_map(|row: sqlx::any::AnyRow| T::from_any_row(&row))
+        .fetch_all(&pool.pool)
+        .await
+}
+
+async fn fetch_optional_model_native<T: crate::model::Model>(
+    pool: &DatabasePool,
+    sql: &str,
+    binds: &[Value],
+) -> Result<Option<T>, sqlx::Error> {
+    #[cfg(feature = "mysql")]
+    if pool.kind == crate::connection::DatabaseKind::MySql {
+        if let Some(mysql) = pool.mysql() {
+            return sqlx::query_with::<sqlx::MySql, _>(
+                sql,
+                values_to_native_args::<sqlx::MySql>(binds),
+            )
+            .try_map(|row: sqlx::mysql::MySqlRow| T::from_mysql_row(&row))
+            .fetch_optional(mysql)
+            .await;
+        }
+    }
+    #[cfg(feature = "postgres")]
+    if pool.kind == crate::connection::DatabaseKind::Postgres {
+        if let Some(pg) = pool.pg() {
+            return sqlx::query_with::<sqlx::Postgres, _>(
+                sql,
+                values_to_native_args::<sqlx::Postgres>(binds),
+            )
+            .try_map(|row: sqlx::postgres::PgRow| T::from_pg_row(&row))
+            .fetch_optional(pg)
+            .await;
+        }
+    }
+    #[cfg(feature = "sqlite")]
+    if pool.kind == crate::connection::DatabaseKind::Sqlite {
+        if let Some(sqlite) = pool.sqlite() {
+            return sqlx::query_with::<sqlx::Sqlite, _>(
+                sql,
+                values_to_native_args::<sqlx::Sqlite>(binds),
+            )
+            .try_map(|row: sqlx::sqlite::SqliteRow| T::from_sqlite_row(&row))
+            .fetch_optional(sqlite)
+            .await;
+        }
+    }
+    sqlx::query_with::<sqlx::Any, _>(sql, values_to_any_args(binds))
+        .try_map(|row: sqlx::any::AnyRow| T::from_any_row(&row))
+        .fetch_optional(&pool.pool)
+        .await
+}
+
+trait NativeScalar:
+    Sized + Send + Unpin + for<'r> sqlx::Decode<'r, sqlx::Any> + sqlx::Type<sqlx::Any>
+{
+    #[cfg(feature = "mysql")]
+    fn fetch_one_mysql<'a>(
+        pool: &'a sqlx::MySqlPool,
+        sql: &'a str,
+        binds: &'a [Value],
+    ) -> impl std::future::Future<Output = Result<Self, sqlx::Error>> + Send + 'a;
+
+    #[cfg(feature = "mysql")]
+    fn fetch_optional_mysql<'a>(
+        pool: &'a sqlx::MySqlPool,
+        sql: &'a str,
+        binds: &'a [Value],
+    ) -> impl std::future::Future<Output = Result<Option<Self>, sqlx::Error>> + Send + 'a;
+
+    #[cfg(feature = "mysql")]
+    fn fetch_all_mysql<'a>(
+        pool: &'a sqlx::MySqlPool,
+        sql: &'a str,
+        binds: &'a [Value],
+    ) -> impl std::future::Future<Output = Result<Vec<Self>, sqlx::Error>> + Send + 'a;
+
+    #[cfg(feature = "postgres")]
+    fn fetch_one_pg<'a>(
+        pool: &'a sqlx::PgPool,
+        sql: &'a str,
+        binds: &'a [Value],
+    ) -> impl std::future::Future<Output = Result<Self, sqlx::Error>> + Send + 'a;
+
+    #[cfg(feature = "postgres")]
+    fn fetch_optional_pg<'a>(
+        pool: &'a sqlx::PgPool,
+        sql: &'a str,
+        binds: &'a [Value],
+    ) -> impl std::future::Future<Output = Result<Option<Self>, sqlx::Error>> + Send + 'a;
+
+    #[cfg(feature = "postgres")]
+    fn fetch_all_pg<'a>(
+        pool: &'a sqlx::PgPool,
+        sql: &'a str,
+        binds: &'a [Value],
+    ) -> impl std::future::Future<Output = Result<Vec<Self>, sqlx::Error>> + Send + 'a;
+
+    #[cfg(feature = "sqlite")]
+    fn fetch_one_sqlite<'a>(
+        pool: &'a sqlx::SqlitePool,
+        sql: &'a str,
+        binds: &'a [Value],
+    ) -> impl std::future::Future<Output = Result<Self, sqlx::Error>> + Send + 'a;
+
+    #[cfg(feature = "sqlite")]
+    fn fetch_optional_sqlite<'a>(
+        pool: &'a sqlx::SqlitePool,
+        sql: &'a str,
+        binds: &'a [Value],
+    ) -> impl std::future::Future<Output = Result<Option<Self>, sqlx::Error>> + Send + 'a;
+
+    #[cfg(feature = "sqlite")]
+    fn fetch_all_sqlite<'a>(
+        pool: &'a sqlx::SqlitePool,
+        sql: &'a str,
+        binds: &'a [Value],
+    ) -> impl std::future::Future<Output = Result<Vec<Self>, sqlx::Error>> + Send + 'a;
+}
+
+macro_rules! impl_native_scalar {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl NativeScalar for $ty {
+                #[cfg(feature = "mysql")]
+                async fn fetch_one_mysql<'a>(
+                    pool: &'a sqlx::MySqlPool,
+                    sql: &'a str,
+                    binds: &'a [Value],
+                ) -> Result<Self, sqlx::Error> {
+                    sqlx::query_scalar_with::<sqlx::MySql, $ty, _>(
+                        sql,
+                        values_to_native_args::<sqlx::MySql>(binds),
+                    )
+                    .fetch_one(pool)
+                    .await
+                }
+
+                #[cfg(feature = "mysql")]
+                async fn fetch_optional_mysql<'a>(
+                    pool: &'a sqlx::MySqlPool,
+                    sql: &'a str,
+                    binds: &'a [Value],
+                ) -> Result<Option<Self>, sqlx::Error> {
+                    sqlx::query_scalar_with::<sqlx::MySql, $ty, _>(
+                        sql,
+                        values_to_native_args::<sqlx::MySql>(binds),
+                    )
+                    .fetch_optional(pool)
+                    .await
+                }
+
+                #[cfg(feature = "mysql")]
+                async fn fetch_all_mysql<'a>(
+                    pool: &'a sqlx::MySqlPool,
+                    sql: &'a str,
+                    binds: &'a [Value],
+                ) -> Result<Vec<Self>, sqlx::Error> {
+                    sqlx::query_scalar_with::<sqlx::MySql, $ty, _>(
+                        sql,
+                        values_to_native_args::<sqlx::MySql>(binds),
+                    )
+                    .fetch_all(pool)
+                    .await
+                }
+
+                #[cfg(feature = "postgres")]
+                async fn fetch_one_pg<'a>(
+                    pool: &'a sqlx::PgPool,
+                    sql: &'a str,
+                    binds: &'a [Value],
+                ) -> Result<Self, sqlx::Error> {
+                    sqlx::query_scalar_with::<sqlx::Postgres, $ty, _>(
+                        sql,
+                        values_to_native_args::<sqlx::Postgres>(binds),
+                    )
+                    .fetch_one(pool)
+                    .await
+                }
+
+                #[cfg(feature = "postgres")]
+                async fn fetch_optional_pg<'a>(
+                    pool: &'a sqlx::PgPool,
+                    sql: &'a str,
+                    binds: &'a [Value],
+                ) -> Result<Option<Self>, sqlx::Error> {
+                    sqlx::query_scalar_with::<sqlx::Postgres, $ty, _>(
+                        sql,
+                        values_to_native_args::<sqlx::Postgres>(binds),
+                    )
+                    .fetch_optional(pool)
+                    .await
+                }
+
+                #[cfg(feature = "postgres")]
+                async fn fetch_all_pg<'a>(
+                    pool: &'a sqlx::PgPool,
+                    sql: &'a str,
+                    binds: &'a [Value],
+                ) -> Result<Vec<Self>, sqlx::Error> {
+                    sqlx::query_scalar_with::<sqlx::Postgres, $ty, _>(
+                        sql,
+                        values_to_native_args::<sqlx::Postgres>(binds),
+                    )
+                    .fetch_all(pool)
+                    .await
+                }
+
+                #[cfg(feature = "sqlite")]
+                async fn fetch_one_sqlite<'a>(
+                    pool: &'a sqlx::SqlitePool,
+                    sql: &'a str,
+                    binds: &'a [Value],
+                ) -> Result<Self, sqlx::Error> {
+                    sqlx::query_scalar_with::<sqlx::Sqlite, $ty, _>(
+                        sql,
+                        values_to_native_args::<sqlx::Sqlite>(binds),
+                    )
+                    .fetch_one(pool)
+                    .await
+                }
+
+                #[cfg(feature = "sqlite")]
+                async fn fetch_optional_sqlite<'a>(
+                    pool: &'a sqlx::SqlitePool,
+                    sql: &'a str,
+                    binds: &'a [Value],
+                ) -> Result<Option<Self>, sqlx::Error> {
+                    sqlx::query_scalar_with::<sqlx::Sqlite, $ty, _>(
+                        sql,
+                        values_to_native_args::<sqlx::Sqlite>(binds),
+                    )
+                    .fetch_optional(pool)
+                    .await
+                }
+
+                #[cfg(feature = "sqlite")]
+                async fn fetch_all_sqlite<'a>(
+                    pool: &'a sqlx::SqlitePool,
+                    sql: &'a str,
+                    binds: &'a [Value],
+                ) -> Result<Vec<Self>, sqlx::Error> {
+                    sqlx::query_scalar_with::<sqlx::Sqlite, $ty, _>(
+                        sql,
+                        values_to_native_args::<sqlx::Sqlite>(binds),
+                    )
+                    .fetch_all(pool)
+                    .await
+                }
+            }
+        )+
+    };
+}
+
+impl_native_scalar!(i64, f64, String, Option<i64>, Option<f64>, Option<String>);
+
+async fn fetch_scalar_native<O: NativeScalar>(
+    pool: &DatabasePool,
+    sql: &str,
+    binds: &[Value],
+) -> Result<O, sqlx::Error> {
+    #[cfg(feature = "mysql")]
+    if pool.kind == crate::connection::DatabaseKind::MySql {
+        if let Some(mysql) = pool.mysql() {
+            return O::fetch_one_mysql(mysql, sql, binds).await;
+        }
+    }
+    #[cfg(feature = "postgres")]
+    if pool.kind == crate::connection::DatabaseKind::Postgres {
+        if let Some(pg) = pool.pg() {
+            return O::fetch_one_pg(pg, sql, binds).await;
+        }
+    }
+    #[cfg(feature = "sqlite")]
+    if pool.kind == crate::connection::DatabaseKind::Sqlite {
+        if let Some(sqlite) = pool.sqlite() {
+            return O::fetch_one_sqlite(sqlite, sql, binds).await;
+        }
+    }
+    sqlx::query_scalar_with::<sqlx::Any, O, _>(sql, values_to_any_args(binds))
+        .fetch_one(&pool.pool)
+        .await
+}
+
+async fn fetch_optional_scalar_native<O: NativeScalar>(
+    pool: &DatabasePool,
+    sql: &str,
+    binds: &[Value],
+) -> Result<Option<O>, sqlx::Error> {
+    #[cfg(feature = "mysql")]
+    if pool.kind == crate::connection::DatabaseKind::MySql {
+        if let Some(mysql) = pool.mysql() {
+            return O::fetch_optional_mysql(mysql, sql, binds).await;
+        }
+    }
+    #[cfg(feature = "postgres")]
+    if pool.kind == crate::connection::DatabaseKind::Postgres {
+        if let Some(pg) = pool.pg() {
+            return O::fetch_optional_pg(pg, sql, binds).await;
+        }
+    }
+    #[cfg(feature = "sqlite")]
+    if pool.kind == crate::connection::DatabaseKind::Sqlite {
+        if let Some(sqlite) = pool.sqlite() {
+            return O::fetch_optional_sqlite(sqlite, sql, binds).await;
+        }
+    }
+    sqlx::query_scalar_with::<sqlx::Any, O, _>(sql, values_to_any_args(binds))
+        .fetch_optional(&pool.pool)
+        .await
+}
+
+async fn fetch_all_scalars_native<O: NativeScalar>(
+    pool: &DatabasePool,
+    sql: &str,
+    binds: &[Value],
+) -> Result<Vec<O>, sqlx::Error> {
+    #[cfg(feature = "mysql")]
+    if pool.kind == crate::connection::DatabaseKind::MySql {
+        if let Some(mysql) = pool.mysql() {
+            return O::fetch_all_mysql(mysql, sql, binds).await;
+        }
+    }
+    #[cfg(feature = "postgres")]
+    if pool.kind == crate::connection::DatabaseKind::Postgres {
+        if let Some(pg) = pool.pg() {
+            return O::fetch_all_pg(pg, sql, binds).await;
+        }
+    }
+    #[cfg(feature = "sqlite")]
+    if pool.kind == crate::connection::DatabaseKind::Sqlite {
+        if let Some(sqlite) = pool.sqlite() {
+            return O::fetch_all_sqlite(sqlite, sql, binds).await;
+        }
+    }
+    sqlx::query_scalar_with::<sqlx::Any, O, _>(sql, values_to_any_args(binds))
+        .fetch_all(&pool.pool)
+        .await
 }

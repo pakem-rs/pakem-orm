@@ -296,6 +296,57 @@ impl<'a> RawQueryBuilder<'a> {
             };
         }
 
+        #[cfg(feature = "mysql")]
+        if self.pool.kind == DatabaseKind::MySql {
+            if let Some(mysql) = self.pool.mysql() {
+                let mut args = sqlx::mysql::MySqlArguments::default();
+                for b in &self.binds {
+                    crate::native::bind_mysql(&mut args, b);
+                }
+                let maybe_row = sqlx::query_with(&compiled, args)
+                    .fetch_optional(mysql)
+                    .await?;
+                return Ok(match maybe_row {
+                    Some(row) => row.try_get::<Option<Vec<u8>>, usize>(0)?,
+                    None => None,
+                });
+            }
+        }
+
+        #[cfg(feature = "postgres")]
+        if self.pool.kind == DatabaseKind::Postgres {
+            if let Some(pg) = self.pool.pg() {
+                let mut args = sqlx::postgres::PgArguments::default();
+                for b in &self.binds {
+                    crate::native::bind_pg(&mut args, b);
+                }
+                let maybe_row = sqlx::query_with(&compiled, args)
+                    .fetch_optional(pg)
+                    .await?;
+                return Ok(match maybe_row {
+                    Some(row) => row.try_get::<Option<Vec<u8>>, usize>(0)?,
+                    None => None,
+                });
+            }
+        }
+
+        #[cfg(feature = "sqlite")]
+        if self.pool.kind == DatabaseKind::Sqlite {
+            if let Some(sqlite) = self.pool.sqlite() {
+                let mut args = sqlx::sqlite::SqliteArguments::default();
+                for b in &self.binds {
+                    crate::native::bind_sqlite(&mut args, b);
+                }
+                let maybe_row = sqlx::query_with(&compiled, args)
+                    .fetch_optional(sqlite)
+                    .await?;
+                return Ok(match maybe_row {
+                    Some(row) => row.try_get::<Option<Vec<u8>>, usize>(0)?,
+                    None => None,
+                });
+            }
+        }
+
         let mut args = sqlx::any::AnyArguments::default();
         for b in &self.binds {
             bind_any(&mut args, b);
@@ -345,6 +396,58 @@ async fn execute_raw_rows(
         return Ok(out);
     }
 
+    #[cfg(feature = "mysql")]
+    if pool.kind == DatabaseKind::MySql {
+        if let Some(mysql) = pool.mysql() {
+            let mut args = sqlx::mysql::MySqlArguments::default();
+            for b in binds {
+                crate::native::bind_mysql(&mut args, b);
+            }
+            let rows = sqlx::query_with(compiled_sql, args)
+                .fetch_all(mysql)
+                .await?;
+            let mut out = Vec::with_capacity(rows.len());
+            for r in &rows {
+                out.push(Row(crate::row_decoder::try_mysql_row_to_json(r)?));
+            }
+            return Ok(out);
+        }
+    }
+
+    #[cfg(feature = "postgres")]
+    if pool.kind == DatabaseKind::Postgres {
+        if let Some(pg) = pool.pg() {
+            let mut args = sqlx::postgres::PgArguments::default();
+            for b in binds {
+                crate::native::bind_pg(&mut args, b);
+            }
+            let rows = sqlx::query_with(compiled_sql, args).fetch_all(pg).await?;
+            let mut out = Vec::with_capacity(rows.len());
+            for r in &rows {
+                out.push(Row(crate::row_decoder::try_pg_row_to_json(r)?));
+            }
+            return Ok(out);
+        }
+    }
+
+    #[cfg(feature = "sqlite")]
+    if pool.kind == DatabaseKind::Sqlite {
+        if let Some(sqlite) = pool.sqlite() {
+            let mut args = sqlx::sqlite::SqliteArguments::default();
+            for b in binds {
+                crate::native::bind_sqlite(&mut args, b);
+            }
+            let rows = sqlx::query_with(compiled_sql, args)
+                .fetch_all(sqlite)
+                .await?;
+            let mut out = Vec::with_capacity(rows.len());
+            for r in &rows {
+                out.push(Row(crate::row_decoder::try_sqlite_row_to_json(r)?));
+            }
+            return Ok(out);
+        }
+    }
+
     let mut args = sqlx::any::AnyArguments::default();
     for b in binds {
         bind_any(&mut args, b);
@@ -384,6 +487,44 @@ async fn execute_raw_mutation(
             .await
             .map_err(|e| sqlx::Error::Protocol(format!("MSSQL exec error: {e}")))?;
         return Ok(res.total());
+    }
+
+    #[cfg(feature = "mysql")]
+    if pool.kind == DatabaseKind::MySql {
+        if let Some(mysql) = pool.mysql() {
+            let mut args = sqlx::mysql::MySqlArguments::default();
+            for b in binds {
+                crate::native::bind_mysql(&mut args, b);
+            }
+            let res = sqlx::query_with(compiled_sql, args).execute(mysql).await?;
+            return Ok(res.rows_affected());
+        }
+    }
+
+    #[cfg(feature = "postgres")]
+    if pool.kind == DatabaseKind::Postgres {
+        if let Some(pg) = pool.pg() {
+            let mut args = sqlx::postgres::PgArguments::default();
+            for b in binds {
+                crate::native::bind_pg(&mut args, b);
+            }
+            let res = sqlx::query_with(compiled_sql, args).execute(pg).await?;
+            return Ok(res.rows_affected());
+        }
+    }
+
+    #[cfg(feature = "sqlite")]
+    if pool.kind == DatabaseKind::Sqlite {
+        if let Some(sqlite) = pool.sqlite() {
+            let mut args = sqlx::sqlite::SqliteArguments::default();
+            for b in binds {
+                crate::native::bind_sqlite(&mut args, b);
+            }
+            let res = sqlx::query_with(compiled_sql, args)
+                .execute(sqlite)
+                .await?;
+            return Ok(res.rows_affected());
+        }
     }
 
     let mut args = sqlx::any::AnyArguments::default();

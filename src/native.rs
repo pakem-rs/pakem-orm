@@ -1049,7 +1049,7 @@ async fn fetch_where_in_i64<M: Model>(
 }
 
 #[cfg(feature = "sqlite")]
-fn bind_sqlite<'a>(args: &mut sqlx::sqlite::SqliteArguments<'a>, b: &NativeBind<'a>) {
+pub(crate) fn bind_sqlite<'a>(args: &mut sqlx::sqlite::SqliteArguments<'a>, b: &NativeBind<'a>) {
     match b {
         NativeBind::Null => {
             let _ = args.add(Option::<i64>::None);
@@ -1079,7 +1079,7 @@ fn bind_sqlite<'a>(args: &mut sqlx::sqlite::SqliteArguments<'a>, b: &NativeBind<
 }
 
 #[cfg(feature = "postgres")]
-fn bind_pg<'a>(args: &mut sqlx::postgres::PgArguments, b: &NativeBind<'a>) {
+pub(crate) fn bind_pg<'a>(args: &mut sqlx::postgres::PgArguments, b: &NativeBind<'a>) {
     match b {
         NativeBind::Null => {
             let _ = args.add(Option::<i64>::None);
@@ -1109,7 +1109,7 @@ fn bind_pg<'a>(args: &mut sqlx::postgres::PgArguments, b: &NativeBind<'a>) {
 }
 
 #[cfg(feature = "mysql")]
-fn bind_mysql<'a>(args: &mut sqlx::mysql::MySqlArguments, b: &NativeBind<'a>) {
+pub(crate) fn bind_mysql<'a>(args: &mut sqlx::mysql::MySqlArguments, b: &NativeBind<'a>) {
     match b {
         NativeBind::Null => {
             let _ = args.add(Option::<i64>::None);

@@ -6,6 +6,17 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [0.4.1] - 2026-12-11
+
+### 🚀 Full Native Pool Routing & Perbaikan MySQL `DATE`/`TIME`/`DATETIME`/`TIMESTAMP`/`BIGINT UNSIGNED` (Closes #1)
+- **Full Native Pool Execution (`src/orm.rs`, `src/facade.rs`, `src/cond.rs`, `src/native.rs`)**:
+  - `QueryBuilder` (`get`, `first`, `paginate`, `count`, `count_distinct`, `sum`, `avg`, `min`, `max`, `sum_i64`, `sum_decimal`, `value_string`, `value_int`, `value_float`, `pluck_strings`, `pluck_int`, `update`, `increment`, `decrement`, `delete`, `force_delete`, `restore`) dan `DB::raw`/`DB::exec`/`DB::proc` kini mengeksekusi langsung melalui native pool (`mysql_pool`, `pg_pool`, `sqlite_pool`) menggunakan `values_to_native_args` & `bind_mysql`/`bind_pg`/`bind_sqlite` tanpa melewati `sqlx::Any` (fallback `sqlx::Any` hanya bila native pool tidak tersedia).
+  - Memperbaiki `pluck_strings` & `sum_decimal` pada MySQL agar memakai `CAST(... AS CHAR)` alih-alih `CAST(... AS TEXT)`.
+- **Decoder Lenient Native (`src/row_decoder.rs`)**:
+  - Menambahkan decoder lenient untuk `MySqlRow`, `PgRow`, dan `SqliteRow` serta `try_mysql_row_to_json`, `try_pg_row_to_json`, dan `try_sqlite_row_to_json` agar `DATE`, `TIME`, `DATETIME`, `TIMESTAMP`, `BIGINT UNSIGNED`, `DECIMAL`, `BLOB`, dan `NULL` langsung ter-decode tanpa error `Any driver does not support MySql type ...`.
+
+---
+
 ## [0.4.0] - 2026-12-11
 
 ### 🚀 Phase 7: Native MSSQL Parity, BLOB/Lazy, `Column::cast`, `DB::raw`, & Fitur T-SQL

@@ -88,6 +88,82 @@ impl Value {
             _ => self.bind_to(args),
         }
     }
+
+    /// Tambahkan nilai ke `sqlx::Arguments` native (`SqliteArguments`, `PgArguments`, `MySqlArguments`).
+    pub fn bind_to_native<'q, DB>(&self, args: &mut DB::Arguments<'q>)
+    where
+        DB: sqlx::Database,
+        bool: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+        i64: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+        f64: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+        String: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+        Option<String>: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+    {
+        use sqlx::Arguments;
+        match self {
+            Value::Null => {}
+            Value::Bool(v) => {
+                let _ = args.add(*v);
+            }
+            Value::Int(v) => {
+                let _ = args.add(*v);
+            }
+            Value::Float(v) => {
+                let _ = args.add(*v);
+            }
+            Value::Text(s) => {
+                let _ = args.add(s.clone());
+            }
+            Value::Date(d) => {
+                let _ = args.add(d.format("%Y-%m-%d").to_string());
+            }
+            Value::DateTime(dt) => {
+                let _ = args.add(dt.format("%Y-%m-%d %H:%M:%S%.f").to_string());
+            }
+            Value::Decimal(dec) => {
+                let _ = args.add(dec.to_string());
+            }
+            Value::Uuid(u) => {
+                let _ = args.add(u.to_string());
+            }
+        }
+    }
+
+    /// Tambahkan nilai ke `sqlx::Arguments` native tanpa melewati `Value::Null`.
+    pub fn bind_literal_to_native<'q, DB>(&self, args: &mut DB::Arguments<'q>)
+    where
+        DB: sqlx::Database,
+        bool: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+        i64: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+        f64: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+        String: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+        Option<String>: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+    {
+        use sqlx::Arguments;
+        match self {
+            Value::Null => {
+                let _ = args.add(Option::<String>::None);
+            }
+            _ => self.bind_to_native::<DB>(args),
+        }
+    }
+}
+
+/// Konversi slice `Value` ke `DB::Arguments` native (melewati `Value::Null`).
+pub fn values_to_native_args<'q, DB>(binds: &[Value]) -> DB::Arguments<'q>
+where
+    DB: sqlx::Database,
+    bool: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+    i64: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+    f64: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+    String: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+    Option<String>: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+{
+    let mut args = <DB::Arguments<'q> as Default>::default();
+    for b in binds {
+        b.bind_to_native::<DB>(&mut args);
+    }
+    args
 }
 
 impl From<i8> for Value {
