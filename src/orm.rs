@@ -153,13 +153,18 @@ pub struct QueryBuilder<'a, T> {
     validation_error: Option<String>,
     select: String,
     select_is_custom: bool,
+    select_binds: Vec<Value>,
     conds: Vec<(Joiner, Cond)>,
     limit: Option<usize>,
+    top: Option<usize>,
     offset: Option<usize>,
     order_bys: Vec<String>,
     group_bys: Vec<String>,
     having_conds: Vec<(String, Op, Value)>,
     joins: Vec<JoinSpec>,
+    applies: Vec<(bool, String, String, Vec<Value>)>,
+    ctes: Vec<(String, String, Vec<Value>)>,
+    table_hints: Vec<&'static str>,
     eager_with: Vec<String>,
     lock_for_update: bool,
     with_trashed: bool,
@@ -181,13 +186,18 @@ where
             validation_error: None,
             select: "*".to_string(),
             select_is_custom: false,
+            select_binds: Vec::new(),
             conds: Vec::new(),
             limit: None,
+            top: None,
             offset: None,
             order_bys: Vec::new(),
             group_bys: Vec::new(),
             having_conds: Vec::new(),
             joins: Vec::new(),
+            applies: Vec::new(),
+            ctes: Vec::new(),
+            table_hints: Vec::new(),
             eager_with: Vec::new(),
             lock_for_update: false,
             with_trashed: false,
@@ -562,31 +572,57 @@ where
         self
     }
 
-    /// Tambahkan klausa WHERE bertipe (compile-time checked, zero validation overhead).
-    /// Contoh: `User::query(&pool).where_col(User::EMAIL.eq("a@b.id"))`
-    pub fn where_col<V>(mut self, cond: crate::typed::Condition<T, V>) -> Self
-    where
-        V: Into<Value>,
-    {
-        let Ok(ident) = Ident::parse(cond.column, &[]) else {
-            self.record_error(format!("Invalid SQL column identifier: '{}'", cond.column));
-            return self;
-        };
-        match cond.value {
-            Some(val) => {
-                let op = Op::parse(cond.op).unwrap_or(Op::Eq);
-                self.conds.push((Joiner::And, Cond::Cmp(ident, op, val.into())));
+    /// Tambahkan ekspresi aman ke klausa SELECT (misal `string_agg(User::NAME, ",")`).
+    pub fn select_expr(mut self, expr: crate::expr::Expr, alias: Option<&str>) -> Self {
+        match expr.compile(self.pool.kind, &[], Some(self.base_ref()), true) {
+            Ok((expr_sql, binds)) => {
+                let item = if let Some(al) = alias {
+                    match Ident::parse(al, &[]) {
+                        Ok(id) => format!(
+                            "{} AS {}",
+                            expr_sql,
+                            quote_simple_alias(&id, self.pool.kind)
+                        ),
+                        Err(_) => {
+                            self.record_error(format!("Invalid SELECT alias identifier: '{}'", al));
+                            return self;
+                        }
+                    }
+                } else {
+                    expr_sql
+                };
+                if !self.select_is_custom {
+                    self.select = item;
+                    self.select_is_custom = true;
+                } else {
+                    self.select.push_str(", ");
+                    self.select.push_str(&item);
+                }
+                self.select_binds.extend(binds);
             }
-            None => {
-                let is_not_null = cond.op.eq_ignore_ascii_case("IS NOT NULL");
-                self.conds.push((Joiner::And, Cond::Null(ident, is_not_null)));
-            }
+            Err(msg) => self.record_error(msg),
         }
         self
     }
 
+    /// Tambahkan klausa WHERE bertipe (compile-time checked, zero validation overhead).
+    /// Contoh: `User::query(&pool).where_col(User::EMAIL.eq("a@b.id"))`
+    pub fn where_col<V>(self, cond: crate::typed::Condition<T, V>) -> Self
+    where
+        V: Into<Value>,
+    {
+        self.push_where_col(Joiner::And, cond)
+    }
+
     /// Tambahkan klausa OR WHERE bertipe (compile-time checked).
-    pub fn or_where_col<V>(mut self, cond: crate::typed::Condition<T, V>) -> Self
+    pub fn or_where_col<V>(self, cond: crate::typed::Condition<T, V>) -> Self
+    where
+        V: Into<Value>,
+    {
+        self.push_where_col(Joiner::Or, cond)
+    }
+
+    fn push_where_col<V>(mut self, joiner: Joiner, cond: crate::typed::Condition<T, V>) -> Self
     where
         V: Into<Value>,
     {
@@ -594,14 +630,38 @@ where
             self.record_error(format!("Invalid SQL column identifier: '{}'", cond.column));
             return self;
         };
+        if let Some(ct) = cond.cast_type {
+            if let Err(e) = crate::expr::SqlType::parse(ct) {
+                self.record_error(e.to_string());
+                return self;
+            }
+            match cond.value {
+                Some(val) => {
+                    let op = Op::parse(cond.op).unwrap_or(Op::Eq);
+                    self.conds.push((
+                        joiner,
+                        Cond::ExprCmp(
+                            crate::expr::cast(crate::expr::col(cond.column), ct),
+                            op,
+                            crate::expr::val(val),
+                        ),
+                    ));
+                }
+                None => {
+                    let is_not_null = cond.op.eq_ignore_ascii_case("IS NOT NULL");
+                    self.conds.push((joiner, Cond::Null(ident, is_not_null)));
+                }
+            }
+            return self;
+        }
         match cond.value {
             Some(val) => {
                 let op = Op::parse(cond.op).unwrap_or(Op::Eq);
-                self.conds.push((Joiner::Or, Cond::Cmp(ident, op, val.into())));
+                self.conds.push((joiner, Cond::Cmp(ident, op, val.into())));
             }
             None => {
                 let is_not_null = cond.op.eq_ignore_ascii_case("IS NOT NULL");
-                self.conds.push((Joiner::Or, Cond::Null(ident, is_not_null)));
+                self.conds.push((joiner, Cond::Null(ident, is_not_null)));
             }
         }
         self
@@ -1573,6 +1633,85 @@ where
         self
     }
 
+    /// Batasi jumlah baris menggunakan `SELECT TOP (n)` pada MSSQL (atau `LIMIT n` pada dialek lain).
+    pub fn top(mut self, n: usize) -> Self {
+        self.top = Some(n);
+        self
+    }
+
+    /// Tambahkan T-SQL table hint yang diizinkan (`NOLOCK`, `READPAST`, `UPDLOCK`, `ROWLOCK`, `HOLDLOCK`, `NOWAIT`).
+    pub fn table_hint(mut self, hint: &'static str) -> Self {
+        let upper = hint.trim();
+        let allowed = ["NOLOCK", "READPAST", "UPDLOCK", "ROWLOCK", "HOLDLOCK", "NOWAIT"];
+        if let Some(canon) = allowed.iter().find(|h| h.eq_ignore_ascii_case(upper)) {
+            if !self.table_hints.contains(canon) {
+                self.table_hints.push(*canon);
+            }
+        } else {
+            self.record_error(format!("Table hint tidak diizinkan: '{}'", hint));
+        }
+        self
+    }
+
+    /// Tambahkan Common Table Expression (`WITH alias AS (...)`) sebelum SELECT utama.
+    pub fn with_cte<U>(mut self, alias: &str, subquery: QueryBuilder<'_, U>) -> Self
+    where
+        U: for<'r> FromRow<'r, sqlx::any::AnyRow> + Send + Unpin + serde::de::DeserializeOwned,
+    {
+        if let Err(e) = subquery.check_valid() {
+            self.record_error(e.to_string());
+            return self;
+        }
+        let Ok(ident) = Ident::parse(alias, &[]) else {
+            self.record_error(format!("Invalid CTE alias identifier: '{}'", alias));
+            return self;
+        };
+        let compiled = subquery.compile_select();
+        let quoted = quote_simple_alias(&ident, self.pool.kind);
+        self.ctes.push((quoted, compiled.sql, compiled.binds));
+        self
+    }
+
+    /// Tambahkan `OUTER APPLY (subquery) AS alias` (MSSQL) atau `LEFT JOIN LATERAL` (dialek lain).
+    pub fn outer_apply_sub<U>(self, subquery: QueryBuilder<'_, U>, alias: &str) -> Self
+    where
+        U: for<'r> FromRow<'r, sqlx::any::AnyRow> + Send + Unpin + serde::de::DeserializeOwned,
+    {
+        self.push_apply_sub(true, subquery, alias)
+    }
+
+    /// Tambahkan `CROSS APPLY (subquery) AS alias` (MSSQL) atau `CROSS JOIN LATERAL` (dialek lain).
+    pub fn cross_apply_sub<U>(self, subquery: QueryBuilder<'_, U>, alias: &str) -> Self
+    where
+        U: for<'r> FromRow<'r, sqlx::any::AnyRow> + Send + Unpin + serde::de::DeserializeOwned,
+    {
+        self.push_apply_sub(false, subquery, alias)
+    }
+
+    fn push_apply_sub<U>(
+        mut self,
+        is_outer: bool,
+        subquery: QueryBuilder<'_, U>,
+        alias: &str,
+    ) -> Self
+    where
+        U: for<'r> FromRow<'r, sqlx::any::AnyRow> + Send + Unpin + serde::de::DeserializeOwned,
+    {
+        if let Err(e) = subquery.check_valid() {
+            self.record_error(e.to_string());
+            return self;
+        }
+        let Ok(ident) = Ident::parse(alias, &[]) else {
+            self.record_error(format!("Invalid APPLY alias identifier: '{}'", alias));
+            return self;
+        };
+        let compiled = subquery.compile_select();
+        let quoted = quote_simple_alias(&ident, self.pool.kind);
+        self.applies
+            .push((is_outer, quoted, compiled.sql, compiled.binds));
+        self
+    }
+
     fn reject_join_mutation(&self, op_name: &str) -> Result<(), sqlx::Error> {
         if !self.joins.is_empty() {
             return Err(sqlx::Error::Protocol(format!(
@@ -1718,6 +1857,7 @@ where
         let compiled = self.compile_select();
 
         if self.pool.kind == crate::connection::DatabaseKind::Mssql {
+            #[allow(deprecated)]
             return crate::mssql_adapter::query_first::<T>(self.pool, &compiled.sql).await;
         }
 
@@ -2526,17 +2666,70 @@ where
             self.select.clone()
         };
 
-        let mut sql = format!("SELECT {} FROM {}", select_clause, self.build_from_clause());
-        if self.lock_for_update && self.pool.kind == crate::connection::DatabaseKind::Mssql {
-            sql.push_str(" WITH (UPDLOCK, READPAST)");
-        }
+        let mut sql = String::new();
         let mut binds = Vec::new();
+
+        if !self.ctes.is_empty() {
+            let mut cte_parts = Vec::with_capacity(self.ctes.len());
+            for (alias, sub_sql, sub_binds) in &self.ctes {
+                cte_parts.push(format!("{} AS ({})", alias, sub_sql));
+                binds.extend(sub_binds.clone());
+            }
+            sql.push_str(&format!("WITH {} ", cte_parts.join(", ")));
+        }
+
+        let use_mssql_top = self.pool.kind == crate::connection::DatabaseKind::Mssql
+            && self.top.is_some()
+            && self.offset.is_none()
+            && self.limit.is_none();
+
+        if use_mssql_top {
+            sql.push_str(&format!(
+                "SELECT TOP ({}) {} FROM {}",
+                self.top.unwrap_or(0),
+                select_clause,
+                self.build_from_clause()
+            ));
+        } else {
+            sql.push_str(&format!(
+                "SELECT {} FROM {}",
+                select_clause,
+                self.build_from_clause()
+            ));
+        }
+        binds.extend(self.select_binds.clone());
+
+        if self.pool.kind == crate::connection::DatabaseKind::Mssql {
+            let mut hints: Vec<&'static str> = self.table_hints.clone();
+            if self.lock_for_update {
+                for h in ["UPDLOCK", "READPAST"] {
+                    if !hints.contains(&h) {
+                        hints.push(h);
+                    }
+                }
+            }
+            if !hints.is_empty() {
+                sql.push_str(&format!(" WITH ({})", hints.join(", ")));
+            }
+        }
 
         if has_joins {
             let compiled_joins = build_joins(&self.joins, self.pool.kind);
             sql.push(' ');
             sql.push_str(&compiled_joins.sql);
             binds.extend(compiled_joins.binds);
+        }
+
+        for (is_outer, alias, sub_sql, sub_binds) in &self.applies {
+            if self.pool.kind == crate::connection::DatabaseKind::Mssql {
+                let kw = if *is_outer { "OUTER APPLY" } else { "CROSS APPLY" };
+                sql.push_str(&format!(" {} ({}) AS {}", kw, sub_sql, alias));
+            } else if *is_outer {
+                sql.push_str(&format!(" LEFT JOIN LATERAL ({}) AS {} ON TRUE", sub_sql, alias));
+            } else {
+                sql.push_str(&format!(" CROSS JOIN LATERAL ({}) AS {}", sub_sql, alias));
+            }
+            binds.extend(sub_binds.clone());
         }
 
         let compiled_where = self.compile_where(true);
@@ -2597,19 +2790,20 @@ where
             sql.push_str(&format!(" ORDER BY {}", orders.join(", ")));
         }
 
+        let effective_limit = self.limit.or(self.top);
         if self.pool.kind == crate::connection::DatabaseKind::Mssql {
-            if self.limit.is_some() || self.offset.is_some() {
+            if !use_mssql_top && (effective_limit.is_some() || self.offset.is_some()) {
                 if self.order_bys.is_empty() {
                     sql.push_str(" ORDER BY (SELECT NULL)");
                 }
                 let offset = self.offset.unwrap_or(0);
                 sql.push_str(&format!(" OFFSET {} ROWS", offset));
-                if let Some(limit) = self.limit {
+                if let Some(limit) = effective_limit {
                     sql.push_str(&format!(" FETCH NEXT {} ROWS ONLY", limit));
                 }
             }
         } else {
-            if let Some(limit) = self.limit {
+            if let Some(limit) = effective_limit {
                 sql.push_str(&format!(" LIMIT {}", limit));
             }
 
@@ -2630,6 +2824,16 @@ where
         Compiled {
             sql: self.pool.prepare_sql(&sql),
             binds,
+        }
+    }
+}
+
+fn quote_simple_alias(ident: &Ident, kind: crate::connection::DatabaseKind) -> String {
+    match kind {
+        crate::connection::DatabaseKind::Mssql => format!("[{}]", ident.as_str()),
+        crate::connection::DatabaseKind::MySql => format!("`{}`", ident.as_str()),
+        crate::connection::DatabaseKind::Postgres | crate::connection::DatabaseKind::Sqlite => {
+            format!("\"{}\"", ident.as_str())
         }
     }
 }

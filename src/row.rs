@@ -175,6 +175,29 @@ impl Row {
         }
     }
 
+    /// Ambil kolom wajib bertipe biner (`Vec<u8>`) dari JSON array byte atau string base64.
+    pub fn bytes(&self, k: &str) -> Result<Vec<u8>, sqlx::Error> {
+        let val = self.col(k)?;
+        decode_json_bytes(val).ok_or_else(|| {
+            sqlx::Error::Protocol(format!(
+                "kolom `{}` diharapkan bertipe biner (Bytes/Base64), tetapi bertipe {}",
+                k,
+                json_type_name(val)
+            ))
+        })
+    }
+
+    /// Ambil kolom opsional bertipe biner (`Option<Vec<u8>>`). Mengembalikan `None` bila hilang atau `NULL`.
+    pub fn opt_bytes(&self, k: &str) -> Option<Vec<u8>> {
+        self.0.get(k).and_then(decode_json_bytes)
+    }
+
+    /// Ambil kolom biner sebagai string Base64 standar.
+    pub fn base64(&self, k: &str) -> Result<String, sqlx::Error> {
+        let raw = self.bytes(k)?;
+        Ok(encode_base64(&raw))
+    }
+
     /// Ambil kolom opsional bertipe `&str` (`None` jika hilang, `NULL`, atau bukan string).
     pub fn opt_str(&self, k: &str) -> Option<&str> {
         self.0.get(k).and_then(|v| v.as_str())
@@ -318,4 +341,81 @@ pub mod serde_helpers {
             ))),
         }
     }
+}
+
+fn decode_json_bytes(val: &serde_json::Value) -> Option<Vec<u8>> {
+    match val {
+        serde_json::Value::Array(arr) => arr
+            .iter()
+            .map(|v| v.as_u64().and_then(|n| u8::try_from(n).ok()))
+            .collect(),
+        serde_json::Value::String(s) => decode_base64(s),
+        _ => None,
+    }
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = if chunk.len() > 1 { chunk[1] as usize } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as usize } else { 0 };
+        out.push(TABLE[b0 >> 2] as char);
+        out.push(TABLE[((b0 & 0x03) << 4) | (b1 >> 4)] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((b1 & 0x0f) << 2) | (b2 >> 6)] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[b2 & 0x3f] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    let bytes: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if bytes.len() % 4 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
+    for chunk in bytes.chunks_exact(4) {
+        let mut vals = [0u8; 4];
+        let mut pad = 0usize;
+        for (i, &b) in chunk.iter().enumerate() {
+            if b == b'=' {
+                if i < 2 {
+                    return None;
+                }
+                pad += 1;
+                vals[i] = 0;
+            } else if pad > 0 {
+                return None;
+            } else {
+                vals[i] = match b {
+                    b'A'..=b'Z' => b - b'A',
+                    b'a'..=b'z' => b - b'a' + 26,
+                    b'0'..=b'9' => b - b'0' + 52,
+                    b'+' => 62,
+                    b'/' => 63,
+                    _ => return None,
+                };
+            }
+        }
+        out.push((vals[0] << 2) | (vals[1] >> 4));
+        if pad < 2 {
+            out.push((vals[1] << 4) | (vals[2] >> 2));
+        }
+        if pad == 0 {
+            out.push((vals[2] << 6) | vals[3]);
+        }
+    }
+    Some(out)
 }

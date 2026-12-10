@@ -131,3 +131,19 @@ pub fn try_get_opt_f64_lenient(row: &AnyRow, col: &str) -> Result<Option<f64>, E
         Err(e) => Err(e),
     }
 }
+
+/// Membaca kolom BLOB / biner `Vec<u8>` secara toleran (`NULL` -> `vec![]`).
+pub fn try_get_bytes_lenient(row: &AnyRow, col: &str) -> Result<Vec<u8>, Error> {
+    Ok(try_get_opt_bytes_lenient(row, col)?.unwrap_or_default())
+}
+
+/// Versi `Option<Vec<u8>>` dari [`try_get_bytes_lenient`] (`NULL` -> `None`).
+pub fn try_get_opt_bytes_lenient(row: &AnyRow, col: &str) -> Result<Option<Vec<u8>>, Error> {
+    if let Ok(opt) = row.try_get::<Option<Vec<u8>>, _>(col) {
+        return Ok(opt);
+    }
+    if let Ok(opt_s) = row.try_get::<Option<String>, _>(col) {
+        return Ok(opt_s.map(|s| s.into_bytes()));
+    }
+    row.try_get::<Option<Vec<u8>>, _>(col)
+}

@@ -6,6 +6,30 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [0.4.0] - 2026-12-11
+
+### 🚀 Phase 7: Native MSSQL Parity, BLOB/Lazy, `Column::cast`, `DB::raw`, & Fitur T-SQL
+- **WP1 — Dekode `ColumnData` MSSQL Lengkap (`src/mssql_adapter.rs`)**:
+  - Menghapus cabang `_ => Null` pada `decode_column`; seluruh varian `tiberius::ColumnData` (`Binary`/`Image` -> `MssqlValue::Bytes`, `Date`/`Time`/`DateTime`/`DateTime2`/`DateTimeOffset` -> ISO-8601 via `chrono`, `Numeric` -> `Decimal`, `Xml` -> `String`, dsb.) didekode secara eksplisit dan mengembalikan error bernama bila tidak didukung.
+  - `try_row_to_json` / `row_to_json` menyandikan `Bytes` sebagai Base64 dan `row_to_model` memakai `to_model_json`.
+- **WP2 & WP3 — Eksekusi MSSQL Native, BLOB (`Option<Vec<u8>>`), & `#[pakem(lazy)]` (`src/native.rs`, `src/model.rs`, `src/row.rs`, `src/row_decoder.rs`)**:
+  - `Model::native(&pool)` dan `NativeQueryBuilder` mendukung penuh MSSQL (`@P1..`, `OFFSET ... FETCH`, `OUTPUT INSERTED.pk`, quoting `[...]`, serta `Model::from_mssql_row`).
+  - Menambahkan `Model::LAZY_COLUMNS`, `NativeQueryBuilder::value(Column)`, `NativeQueryBuilder::blob_len(Column)` (`DATALENGTH`/`OCTET_LENGTH`/`LENGTH`), `try_get_bytes_lenient` / `try_get_opt_bytes_lenient`, serta `Row::bytes`, `Row::opt_bytes`, dan `Row::base64`.
+- **WP4 — `Column::cast` & Konversi `Expr` (`src/typed.rs`, `src/orm.rs`, `src/native.rs`)**:
+  - Menambahkan `Column::cast("VARCHAR(50)")` (`CastColumn<M>` dengan `.eq`, `.ne`, `.like`) serta `From<Column>` / `From<CastColumn>` untuk `Expr`, divalidasi lewat whitelist `SqlType::parse`.
+- **WP5 — Query Mentah Berparameter (`src/facade.rs`, `src/lib.rs`, `src/mssql_adapter.rs`)**:
+  - Menambahkan `DB::raw(pool, sql: &'static str, binds)` (`RawQueryBuilder`: `get`, `first`, `first_as`, `value_string`, `value_int`, `value_bytes`), `DB::exec`, `DB::proc`, dan `compile_raw_placeholders` yang menulis ulang `?` menjadi `@P1..` / `$1..` hanya di luar literal string `'...'`, identifier kutip, dan komentar `--` / `/* ... */`.
+  - Menandai `mssql_adapter::query_first` dan `query_first_params` sebagai `#[deprecated(note = "gunakan DB::raw")]`.
+- **WP6 — Fitur T-SQL (`src/orm.rs`, `src/expr.rs`, `src/lib.rs`)**:
+  - Menambahkan `QueryBuilder::top(n)`, `table_hint("NOLOCK" | "READPAST" | "UPDLOCK" | ...)`, `with_cte`, `outer_apply_sub`, `cross_apply_sub`, `select_expr`, serta `Func::StringAgg` / `string_agg(col, sep)`.
+
+### 📝 Catatan Migrasi (`0.3.1` -> `0.4.0`)
+1. Ganti pemanggilan `mssql_adapter::query_first` / `query_first_params` (kini `#[deprecated]`) dengan `Model::native(&pool)` atau `DB::raw(&pool, "...", [...])`.
+2. Pastikan model tidak lagi menyertakan `#[derive(FromRow)]` secara manual bila ingin memakai dekoder lenient `Vec<u8>` / nullable yang dibangkitkan `#[derive(PakemModel)]` (`pakem-derive 1.3.0`).
+3. Untuk kolom BLOB besar (`Option<Vec<u8>>`), tambahkan `#[pakem(lazy)]` dan ambil secara spesifik lewat `.value(Model::COL)` atau `DB::raw(...).value_bytes()`.
+
+---
+
 ## [0.3.1] - 2026-12-09
 
 ### 🛡️ Keamanan 3 Lapis: Identifier 1–4 Bagian, Ekspresi SQL Bertipe & `on_raw`

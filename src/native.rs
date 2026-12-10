@@ -69,6 +69,18 @@ impl<'a, T: IntoNativeBind<'a>> IntoNativeBind<'a> for Option<T> {
     }
 }
 
+impl<'a> IntoNativeBind<'a> for NativeBind<'a> {
+    fn into_native_bind(self) -> NativeBind<'a> {
+        self
+    }
+}
+
+impl<'a> IntoNativeBind<'a> for &'a String {
+    fn into_native_bind(self) -> NativeBind<'a> {
+        NativeBind::Str(self.as_str())
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 enum JoinOp {
     And,
@@ -80,6 +92,7 @@ enum WhereNode {
     Cond {
         join: JoinOp,
         column: &'static str,
+        cast_type: Option<&'static str>,
         op: &'static str,
         has_bind: bool,
     },
@@ -119,6 +132,7 @@ impl<'a, 'b, T: Model> WhereGroup<'a, 'b, T> {
         self.nodes.push(WhereNode::Cond {
             join: JoinOp::And,
             column: cond.column,
+            cast_type: cond.cast_type,
             op: cond.op,
             has_bind,
         });
@@ -133,6 +147,7 @@ impl<'a, 'b, T: Model> WhereGroup<'a, 'b, T> {
         self.nodes.push(WhereNode::Cond {
             join: JoinOp::Or,
             column: cond.column,
+            cast_type: cond.cast_type,
             op: cond.op,
             has_bind,
         });
@@ -164,6 +179,7 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
         self.nodes.push(WhereNode::Cond {
             join: JoinOp::And,
             column: cond.column,
+            cast_type: cond.cast_type,
             op: cond.op,
             has_bind,
         });
@@ -179,6 +195,7 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
         self.nodes.push(WhereNode::Cond {
             join: JoinOp::Or,
             column: cond.column,
+            cast_type: cond.cast_type,
             op: cond.op,
             has_bind,
         });
@@ -268,11 +285,20 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
             match node {
                 WhereNode::Cond {
                     column,
+                    cast_type,
                     op,
                     has_bind,
                     ..
                 } => {
-                    out.push_str(column);
+                    if let Some(ct) = cast_type {
+                        if let Ok(st) = crate::expr::SqlType::parse(ct) {
+                            let _ = write!(out, "CAST({} AS {})", column, st.to_sql(kind));
+                        } else {
+                            out.push_str(column);
+                        }
+                    } else {
+                        out.push_str(column);
+                    }
                     out.push(' ');
                     out.push_str(op);
                     if *has_bind {
@@ -486,7 +512,7 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
                 })?;
                 let mut out = Vec::with_capacity(rows.len());
                 for r in &rows {
-                    out.push(crate::mssql_adapter::row_to_model::<T>(r)?);
+                    out.push(T::from_mssql_row(r)?);
                 }
                 return Ok(out);
             }
@@ -562,6 +588,114 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
         sqlx::query_as_with::<sqlx::Any, T, _>(&sql, args)
             .fetch_optional(&self.pool.pool)
             .await
+    }
+
+    /// Ambil satu nilai kolom bertipe (termasuk kolom lazy seperti `#[pakem(lazy)] pub foto: Option<Vec<u8>>`).
+    pub async fn value<C>(mut self, col: crate::typed::Column<T, C>) -> Result<Option<C::Inner>, sqlx::Error>
+    where
+        C: NativeColumnValue,
+        C::Inner: for<'r> sqlx::Decode<'r, sqlx::Any>
+            + sqlx::Type<sqlx::Any>
+            + Send
+            + Unpin
+            + 'static,
+    {
+        self.limit = Some(1);
+        let col_quoted = match self.pool.kind {
+            DatabaseKind::Postgres | DatabaseKind::Sqlite => format!("\"{}\"", col.name()),
+            DatabaseKind::MySql => format!("`{}`", col.name()),
+            DatabaseKind::Mssql => format!("[{}]", col.name()),
+        };
+        let sql = self.build_select_sql(&col_quoted);
+
+        #[cfg(feature = "mssql")]
+        if self.pool.kind == DatabaseKind::Mssql {
+            if let Some(mssql_pool) = self.pool.mssql() {
+                let mut conn = mssql_pool.get().await.map_err(|e| {
+                    sqlx::Error::Configuration(format!("Gagal acquire koneksi MSSQL: {}", e).into())
+                })?;
+                let mut query = tiberius::Query::new(&sql);
+                for b in &self.binds {
+                    bind_mssql(&mut query, b);
+                }
+                let stream = query.query(&mut *conn).await.map_err(|e| {
+                    sqlx::Error::Configuration(format!("MSSQL query error: {}", e).into())
+                })?;
+                let rows = stream.into_first_result().await.map_err(|e| {
+                    sqlx::Error::Configuration(format!("MSSQL stream error: {}", e).into())
+                })?;
+                let Some(row) = rows.first() else {
+                    return Ok(None);
+                };
+                if let Some((c, data)) = row.cells().next() {
+                    let val = crate::mssql_adapter::decode_column(c.name(), data)?;
+                    return C::from_mssql_value(c.name(), val);
+                }
+                return Ok(None);
+            }
+        }
+
+        let mut args = sqlx::any::AnyArguments::default();
+        for b in &self.binds {
+            bind_any(&mut args, b);
+        }
+        let res: Option<Option<C::Inner>> = sqlx::query_scalar_with(&sql, args)
+            .fetch_optional(&self.pool.pool)
+            .await?;
+        Ok(res.flatten())
+    }
+
+    /// Hitung panjang byte kolom BLOB tanpa mengangkut isi kolomnya (`DATALENGTH` di MSSQL, `LENGTH` di dialek lain).
+    pub async fn blob_len<V>(mut self, col: crate::typed::Column<T, V>) -> Result<Option<i64>, sqlx::Error> {
+        self.limit = Some(1);
+        let expr = match self.pool.kind {
+            DatabaseKind::Mssql => format!("CAST(DATALENGTH([{}]) AS BIGINT)", col.name()),
+            DatabaseKind::Postgres => format!("CAST(OCTET_LENGTH(\"{}\") AS BIGINT)", col.name()),
+            DatabaseKind::MySql => format!("CAST(OCTET_LENGTH(`{}`) AS SIGNED)", col.name()),
+            DatabaseKind::Sqlite => format!("LENGTH(\"{}\")", col.name()),
+        };
+        let sql = self.build_select_sql(&expr);
+
+        #[cfg(feature = "mssql")]
+        if self.pool.kind == DatabaseKind::Mssql {
+            if let Some(mssql_pool) = self.pool.mssql() {
+                let mut conn = mssql_pool.get().await.map_err(|e| {
+                    sqlx::Error::Configuration(format!("Gagal acquire koneksi MSSQL: {}", e).into())
+                })?;
+                let mut query = tiberius::Query::new(&sql);
+                for b in &self.binds {
+                    bind_mssql(&mut query, b);
+                }
+                let stream = query.query(&mut *conn).await.map_err(|e| {
+                    sqlx::Error::Configuration(format!("MSSQL query error: {}", e).into())
+                })?;
+                let rows = stream.into_first_result().await.map_err(|e| {
+                    sqlx::Error::Configuration(format!("MSSQL stream error: {}", e).into())
+                })?;
+                let Some(row) = rows.first() else {
+                    return Ok(None);
+                };
+                if let Some((c, data)) = row.cells().next() {
+                    return match crate::mssql_adapter::decode_column(c.name(), data)? {
+                        crate::mssql_adapter::MssqlValue::Null => Ok(None),
+                        crate::mssql_adapter::MssqlValue::Int(n) => Ok(Some(n)),
+                        other => Err(sqlx::Error::Decode(
+                            format!("blob_len `{}` mengharapkan integer, dapat {:?}", col.name(), other).into(),
+                        )),
+                    };
+                }
+                return Ok(None);
+            }
+        }
+
+        let mut args = sqlx::any::AnyArguments::default();
+        for b in &self.binds {
+            bind_any(&mut args, b);
+        }
+        let res: Option<Option<i64>> = sqlx::query_scalar_with(&sql, args)
+            .fetch_optional(&self.pool.pool)
+            .await?;
+        Ok(res.flatten())
     }
 
     /// Hitung jumlah baris secara native (`SELECT COUNT(*)`).
@@ -665,6 +799,7 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
             batch_nodes.push(WhereNode::Cond {
                 join: JoinOp::And,
                 column: "id",
+                cast_type: None,
                 op: ">",
                 has_bind: true,
             });
@@ -1003,7 +1138,7 @@ fn bind_mysql<'a>(args: &mut sqlx::mysql::MySqlArguments, b: &NativeBind<'a>) {
     }
 }
 
-fn bind_any<'a>(args: &mut sqlx::any::AnyArguments<'a>, b: &NativeBind<'a>) {
+pub(crate) fn bind_any<'a>(args: &mut sqlx::any::AnyArguments<'a>, b: &NativeBind<'a>) {
     match b {
         NativeBind::Null => {
             let _ = args.add(Option::<i64>::None);
@@ -1033,7 +1168,7 @@ fn bind_any<'a>(args: &mut sqlx::any::AnyArguments<'a>, b: &NativeBind<'a>) {
 }
 
 #[cfg(feature = "mssql")]
-fn bind_mssql<'a>(query: &mut tiberius::Query<'a>, b: &'a NativeBind<'a>) {
+pub(crate) fn bind_mssql<'a>(query: &mut tiberius::Query<'a>, b: &'a NativeBind<'a>) {
     match b {
         NativeBind::Null => query.bind(Option::<i64>::None),
         NativeBind::Bool(v) => query.bind(*v),
@@ -1043,5 +1178,145 @@ fn bind_mssql<'a>(query: &mut tiberius::Query<'a>, b: &'a NativeBind<'a>) {
         NativeBind::Str(v) => query.bind(*v),
         NativeBind::String(v) => query.bind(v.as_str()),
         NativeBind::Bytes(v) => query.bind(*v),
+    }
+}
+
+/// Trait tipe kolom yang dapat diambil langsung melalui [`NativeQueryBuilder::value`].
+pub trait NativeColumnValue: Sized {
+    type Inner;
+
+    #[cfg(feature = "mssql")]
+    fn from_mssql_value(
+        col: &str,
+        val: crate::mssql_adapter::MssqlValue,
+    ) -> Result<Option<Self::Inner>, sqlx::Error>;
+}
+
+impl NativeColumnValue for Vec<u8> {
+    type Inner = Vec<u8>;
+
+    #[cfg(feature = "mssql")]
+    fn from_mssql_value(
+        col: &str,
+        val: crate::mssql_adapter::MssqlValue,
+    ) -> Result<Option<Self::Inner>, sqlx::Error> {
+        match val {
+            crate::mssql_adapter::MssqlValue::Null => Ok(None),
+            crate::mssql_adapter::MssqlValue::Bytes(b) => Ok(Some(b)),
+            crate::mssql_adapter::MssqlValue::Text(s) => Ok(Some(s.into_bytes())),
+            other => Err(sqlx::Error::Decode(
+                format!("kolom `{}` diharapkan biner, dapat {:?}", col, other).into(),
+            )),
+        }
+    }
+}
+
+impl NativeColumnValue for String {
+    type Inner = String;
+
+    #[cfg(feature = "mssql")]
+    fn from_mssql_value(
+        col: &str,
+        val: crate::mssql_adapter::MssqlValue,
+    ) -> Result<Option<Self::Inner>, sqlx::Error> {
+        match val {
+            crate::mssql_adapter::MssqlValue::Null => Ok(None),
+            crate::mssql_adapter::MssqlValue::Text(s) => Ok(Some(s)),
+            crate::mssql_adapter::MssqlValue::Int(i) => Ok(Some(i.to_string())),
+            crate::mssql_adapter::MssqlValue::Float(f) => Ok(Some(f.to_string())),
+            crate::mssql_adapter::MssqlValue::Decimal(d) => Ok(Some(d.to_string())),
+            crate::mssql_adapter::MssqlValue::Uuid(u) => Ok(Some(u.to_string())),
+            other => Err(sqlx::Error::Decode(
+                format!("kolom `{}` diharapkan teks, dapat {:?}", col, other).into(),
+            )),
+        }
+    }
+}
+
+impl NativeColumnValue for i64 {
+    type Inner = i64;
+
+    #[cfg(feature = "mssql")]
+    fn from_mssql_value(
+        col: &str,
+        val: crate::mssql_adapter::MssqlValue,
+    ) -> Result<Option<Self::Inner>, sqlx::Error> {
+        match val {
+            crate::mssql_adapter::MssqlValue::Null => Ok(None),
+            crate::mssql_adapter::MssqlValue::Int(i) => Ok(Some(i)),
+            other => Err(sqlx::Error::Decode(
+                format!("kolom `{}` diharapkan i64, dapat {:?}", col, other).into(),
+            )),
+        }
+    }
+}
+
+impl NativeColumnValue for i32 {
+    type Inner = i32;
+
+    #[cfg(feature = "mssql")]
+    fn from_mssql_value(
+        col: &str,
+        val: crate::mssql_adapter::MssqlValue,
+    ) -> Result<Option<Self::Inner>, sqlx::Error> {
+        match val {
+            crate::mssql_adapter::MssqlValue::Null => Ok(None),
+            crate::mssql_adapter::MssqlValue::Int(i) => i32::try_from(i)
+                .map(Some)
+                .map_err(|_| sqlx::Error::Decode(format!("kolom `{}` overflow i32: {}", col, i).into())),
+            other => Err(sqlx::Error::Decode(
+                format!("kolom `{}` diharapkan i32, dapat {:?}", col, other).into(),
+            )),
+        }
+    }
+}
+
+impl NativeColumnValue for f64 {
+    type Inner = f64;
+
+    #[cfg(feature = "mssql")]
+    fn from_mssql_value(
+        col: &str,
+        val: crate::mssql_adapter::MssqlValue,
+    ) -> Result<Option<Self::Inner>, sqlx::Error> {
+        match val {
+            crate::mssql_adapter::MssqlValue::Null => Ok(None),
+            crate::mssql_adapter::MssqlValue::Float(f) => Ok(Some(f)),
+            crate::mssql_adapter::MssqlValue::Int(i) => Ok(Some(i as f64)),
+            other => Err(sqlx::Error::Decode(
+                format!("kolom `{}` diharapkan f64, dapat {:?}", col, other).into(),
+            )),
+        }
+    }
+}
+
+impl NativeColumnValue for bool {
+    type Inner = bool;
+
+    #[cfg(feature = "mssql")]
+    fn from_mssql_value(
+        col: &str,
+        val: crate::mssql_adapter::MssqlValue,
+    ) -> Result<Option<Self::Inner>, sqlx::Error> {
+        match val {
+            crate::mssql_adapter::MssqlValue::Null => Ok(None),
+            crate::mssql_adapter::MssqlValue::Bool(b) => Ok(Some(b)),
+            crate::mssql_adapter::MssqlValue::Int(i) => Ok(Some(i != 0)),
+            other => Err(sqlx::Error::Decode(
+                format!("kolom `{}` diharapkan bool, dapat {:?}", col, other).into(),
+            )),
+        }
+    }
+}
+
+impl<U: NativeColumnValue> NativeColumnValue for Option<U> {
+    type Inner = U::Inner;
+
+    #[cfg(feature = "mssql")]
+    fn from_mssql_value(
+        col: &str,
+        val: crate::mssql_adapter::MssqlValue,
+    ) -> Result<Option<Self::Inner>, sqlx::Error> {
+        U::from_mssql_value(col, val)
     }
 }

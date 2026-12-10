@@ -23,10 +23,10 @@ pub mod typed;
 pub use audit::{Audit, AuditLog, AuditRecordBuilder};
 pub use connection::{DatabaseKind, DatabasePool, Db};
 pub use expr::{
-    cast, coalesce, col, concat, len, lower, ltrim, rtrim, substr, trim, upper, val, Expr, Func,
-    SqlType, VarcharLen,
+    cast, coalesce, col, concat, len, lower, ltrim, rtrim, string_agg, substr, trim, upper, val,
+    Expr, Func, SqlType, VarcharLen,
 };
-pub use facade::DB;
+pub use facade::{compile_raw_placeholders, IntoRawBinds, RawQueryBuilder, DB};
 pub use factory::{Factory, FactoryBuilder, HasFactory};
 pub use faker::Faker;
 pub use model::{IntoForeignKey, Model};

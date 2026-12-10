@@ -45,6 +45,7 @@ impl<M, T> Column<M, T> {
             column: self.name,
             op: "=",
             value: Some(value),
+            cast_type: None,
             _marker: PhantomData,
         }
     }
@@ -55,6 +56,7 @@ impl<M, T> Column<M, T> {
             column: self.name,
             op: "!=",
             value: Some(value),
+            cast_type: None,
             _marker: PhantomData,
         }
     }
@@ -65,6 +67,7 @@ impl<M, T> Column<M, T> {
             column: self.name,
             op: ">",
             value: Some(value),
+            cast_type: None,
             _marker: PhantomData,
         }
     }
@@ -75,6 +78,7 @@ impl<M, T> Column<M, T> {
             column: self.name,
             op: ">=",
             value: Some(value),
+            cast_type: None,
             _marker: PhantomData,
         }
     }
@@ -85,6 +89,7 @@ impl<M, T> Column<M, T> {
             column: self.name,
             op: "<",
             value: Some(value),
+            cast_type: None,
             _marker: PhantomData,
         }
     }
@@ -95,6 +100,7 @@ impl<M, T> Column<M, T> {
             column: self.name,
             op: "<=",
             value: Some(value),
+            cast_type: None,
             _marker: PhantomData,
         }
     }
@@ -105,6 +111,7 @@ impl<M, T> Column<M, T> {
             column: self.name,
             op: "LIKE",
             value: Some(pattern),
+            cast_type: None,
             _marker: PhantomData,
         }
     }
@@ -115,6 +122,7 @@ impl<M, T> Column<M, T> {
             column: self.name,
             op: "IS NULL",
             value: None,
+            cast_type: None,
             _marker: PhantomData,
         }
     }
@@ -125,6 +133,17 @@ impl<M, T> Column<M, T> {
             column: self.name,
             op: "IS NOT NULL",
             value: None,
+            cast_type: None,
+            _marker: PhantomData,
+        }
+    }
+
+    /// Bungkus kolom dengan `CAST(col AS sql_type)` untuk filter atau join bertipe (WP4).
+    /// Contoh: `Pegawai::KD_PEGAWAI.cast("VARCHAR(50)").eq(kode)`
+    pub const fn cast(self, sql_type: &'static str) -> CastColumn<M> {
+        CastColumn {
+            column: self.name,
+            sql_type,
             _marker: PhantomData,
         }
     }
@@ -148,11 +167,71 @@ impl<M, T> Column<M, T> {
     }
 }
 
+/// Kolom model yang dibungkus `CAST(col AS sql_type)` (WP4).
+pub struct CastColumn<M> {
+    pub(crate) column: &'static str,
+    pub(crate) sql_type: &'static str,
+    _marker: PhantomData<fn() -> M>,
+}
+
+impl<M> Clone for CastColumn<M> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<M> Copy for CastColumn<M> {}
+
+impl<M> CastColumn<M> {
+    pub fn eq<V: ColumnValue<String>>(self, value: V) -> Condition<M, V> {
+        Condition {
+            column: self.column,
+            op: "=",
+            value: Some(value),
+            cast_type: Some(self.sql_type),
+            _marker: PhantomData,
+        }
+    }
+
+    pub fn ne<V: ColumnValue<String>>(self, value: V) -> Condition<M, V> {
+        Condition {
+            column: self.column,
+            op: "!=",
+            value: Some(value),
+            cast_type: Some(self.sql_type),
+            _marker: PhantomData,
+        }
+    }
+
+    pub fn like<V: ColumnValue<String>>(self, pattern: V) -> Condition<M, V> {
+        Condition {
+            column: self.column,
+            op: "LIKE",
+            value: Some(pattern),
+            cast_type: Some(self.sql_type),
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<M, T> From<Column<M, T>> for crate::expr::Expr {
+    fn from(c: Column<M, T>) -> Self {
+        crate::expr::col(c.name)
+    }
+}
+
+impl<M> From<CastColumn<M>> for crate::expr::Expr {
+    fn from(c: CastColumn<M>) -> Self {
+        crate::expr::cast(c.column, c.sql_type)
+    }
+}
+
 /// Kondisi filter bertipe untuk model `M` tanpa alokasi heap atau enum `Value`.
 pub struct Condition<M, V> {
     pub(crate) column: &'static str,
     pub(crate) op: &'static str,
     pub(crate) value: Option<V>,
+    pub(crate) cast_type: Option<&'static str>,
     _marker: PhantomData<fn() -> M>,
 }
 

@@ -127,6 +127,7 @@ pub enum Func {
     Len,
     Substring,
     Concat,
+    StringAgg,
 }
 
 impl Func {
@@ -145,6 +146,15 @@ impl Func {
             (Func::Substring, _) => format!("SUBSTRING({})", args.join(", ")),
             (Func::Concat, DatabaseKind::Sqlite) => format!("({})", args.join(" || ")),
             (Func::Concat, _) => format!("CONCAT({})", args.join(", ")),
+            (Func::StringAgg, DatabaseKind::Mssql | DatabaseKind::Postgres) => {
+                format!("STRING_AGG({}, {})", args.first().map(|s| s.as_str()).unwrap_or(""), args.get(1).map(|s| s.as_str()).unwrap_or("','"))
+            }
+            (Func::StringAgg, DatabaseKind::MySql) => {
+                format!("GROUP_CONCAT({} SEPARATOR {})", args.first().map(|s| s.as_str()).unwrap_or(""), args.get(1).map(|s| s.as_str()).unwrap_or("','"))
+            }
+            (Func::StringAgg, DatabaseKind::Sqlite) => {
+                format!("GROUP_CONCAT({}, {})", args.first().map(|s| s.as_str()).unwrap_or(""), args.get(1).map(|s| s.as_str()).unwrap_or("','"))
+            }
         }
     }
 }
@@ -291,6 +301,13 @@ pub fn cast(expr: impl Into<Expr>, sql_type: &str) -> Expr {
 
 pub fn rtrim(expr: impl Into<Expr>) -> Expr {
     Expr::Func(Func::Rtrim, vec![expr.into()])
+}
+
+pub fn string_agg(expr: impl Into<Expr>, sep: &str) -> Expr {
+    Expr::Func(
+        Func::StringAgg,
+        vec![expr.into(), Expr::Val(Value::Text(sep.to_string()))],
+    )
 }
 
 pub fn ltrim(expr: impl Into<Expr>) -> Expr {

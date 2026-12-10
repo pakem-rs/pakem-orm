@@ -25,6 +25,9 @@ pub trait Model:
     /// Daftar nama kolom valid milik model (diisi oleh `#[derive(PakemModel)]`)
     const COLUMNS: &'static [&'static str] = &[];
 
+    /// Daftar kolom lazy (`#[pakem(lazy)]`) yang dikeluarkan dari `SELECT` bawaan.
+    const LAZY_COLUMNS: &'static [&'static str] = &[];
+
     /// Nilai primary key record ini
     fn primary_key(&self) -> i64 {
         0
@@ -83,6 +86,12 @@ pub trait Model:
     /// Decode satu baris `AnyRow` secara toleran (di-generate oleh `#[derive(PakemModel)]`).
     fn from_any_row(row: &sqlx::any::AnyRow) -> Result<Self, sqlx::Error> {
         <Self as sqlx::FromRow<'_, sqlx::any::AnyRow>>::from_row(row)
+    }
+
+    /// Decode satu baris `tiberius::Row` untuk MSSQL (di-generate oleh `#[derive(PakemModel)]` atau fallback `row_to_model`).
+    #[cfg(feature = "mssql")]
+    fn from_mssql_row(row: &tiberius::Row) -> Result<Self, sqlx::Error> {
+        crate::mssql_adapter::row_to_model::<Self>(row)
     }
 
     /// Inisialisasi QueryBuilder untuk model ini.
