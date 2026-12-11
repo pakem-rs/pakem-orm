@@ -13,14 +13,15 @@ Supports **SQLite**, **PostgreSQL** (`postgres` & `pg-fast`), **MySQL**, and **M
 ## ✨ Key Features
 
 - **Eloquent-Style Active Record & Query Builder (`QueryBuilder`)**: `Model::query(&pool)`, `find`, `all`, `create`, `save`, `delete`, `restore`, `force_delete`, `paginate`, `cursor_paginate`, `chunk_by_id`, `sole`.
-- **Zero-Overhead Native Pool Execution (`NativeQueryBuilder`)**: `Model::native(&pool)` executes directly on `SqlitePool`, `PgPool`, `MySqlPool`, or `bb8-tiberius` (MSSQL) with positional `FromRow` / `FromMssqlRow` decoding.
+- **Full Native Pool Execution (`QueryBuilder` & `NativeQueryBuilder`)**: `Model::query(&pool)` and `Model::native(&pool)` execute directly on `SqlitePool`, `PgPool` (`postgres` / `pg-fast`), `MySqlPool`, or `bb8-tiberius` (MSSQL) — `sqlx::Any` is opt-in only via `any-fallback` (disabled by default since `0.5.0`), eliminating `AnyTypeInfo` errors on MySQL `DATE`/`TIME`/`DATETIME`/`TIMESTAMP`/`BIGINT UNSIGNED`.
+- **Full Rust Type Support (`PakemModel`)**: `u64`, `u32`, `Decimal`, `NaiveDate`, `NaiveDateTime`, `DateTime<Utc>`, `serde_json::Value`, `Vec<u8>`, and `Option<...>` with lenient native decoding across SQLite, PostgreSQL (`postgres` & `pg-fast`), MySQL, and MSSQL.
 - **Compile-Time Typed Columns (`Model::COLUMN`)**: `User::EMAIL.eq("a@b.id")`, `User::ID.desc()`, and cross-type `Pegawai::KD_PEGAWAI.cast("VARCHAR(50)").eq(kode)`.
 - **BLOB & Lazy Columns**: Native `Option<Vec<u8>>` / `Vec<u8>` support, `#[pakem(lazy)]` exclusion from default `SELECT`, single-column `.value(Col)`, `.blob_len(Col)` (`DATALENGTH`/`LENGTH`), and `Row::bytes` / `Row::opt_bytes` / `Row::base64`.
 - **3-Layer SQL Injection Safety**:
   1. `Ident` parser (1–4 part identifiers: `col`, `table.col`, `dbo.table.col`, `db.dbo.table.col`, `[bracket]`, `"double"`, `` `backtick` ``) with dialect bounds & alias consistency checks.
   2. `Expr`, `SqlType`, and `Func` whitelist (`col`, `val`, `cast`, `rtrim`, `ltrim`, `trim`, `upper`, `lower`, `coalesce`, `len`, `substr`, `concat`, `string_agg`).
-  3. `&'static str` enforcement on `on_raw`, `DB::raw`, `DB::exec`, and `DB::proc` (`format!` cannot compile).
-- **Parameterized Raw SQL & Stored Procedures (`DB::raw`, `DB::exec`, `DB::proc`)**: `?` placeholders automatically compile to `@P1..` (MSSQL) or `$1..` (Postgres) **only outside** `'...'` string literals, `"..."`/`[...]` identifiers, and `--` / `/* ... */` comments.
+  3. `&'static str` enforcement on `on_raw` and dialect-safe `Ident` / `Op` / `V: Into<Value>` checks on `QueryBuilder` & `TableQueryBuilder` (preserving `NVARCHAR` vs `BIGINT` types on MSSQL).
+- **Parameterized Raw SQL & Stored Procedures (`DB::raw`, `DB::exec`, `DB::proc`)**: Accepts `&str` / `String` SQL and automatically rewrites `?` placeholders to `@P1..` (MSSQL) or `$1..` (Postgres) **only outside** `'...'` string literals, `"..."`/`[...]` identifiers, and `--` / `/* ... */` comments.
 - **T-SQL Enterprise Features**: `top(n)`, `table_hint("NOLOCK" | "READPAST" | "UPDLOCK" | ...)`, `lock_for_update()` (`WITH (UPDLOCK, READPAST)` on MSSQL, `FOR UPDATE SKIP LOCKED` on Postgres/MySQL), `with_cte`, `outer_apply_sub`, `cross_apply_sub`, and `string_agg`.
 - **Lenient Row Decoding (`row_decoder` & `mssql_adapter::decode_column`)**: Exhaustive `tiberius::ColumnData` decoding (`Binary`/`Image` -> `Bytes`, `DateTimeOffset`/`Date`/`Time`/`DateTime2` -> ISO-8601, `Numeric` -> `Decimal`, `Xml` -> `String`) with zero `_ => Null` fallback.
 
@@ -30,8 +31,8 @@ Supports **SQLite**, **PostgreSQL** (`postgres` & `pg-fast`), **MySQL**, and **M
 
 ```toml
 [dependencies]
-pakem-orm = { version = "0.5.0", features = ["sqlite", "postgres", "mssql"] }
-pakem-derive = "1.3.2"
+pakem-orm = { version = "0.5.4", features = ["sqlite", "postgres", "mssql"] }
+pakem-derive = "1.3.3"
 serde = { version = "1", features = ["derive"] }
 ```
 
@@ -235,7 +236,7 @@ let applied = Pegawai::query(&pool).outer_apply_sub(latest_sub, "latest").get().
 
 ## 7. Parameterized Raw SQL & Stored Procedures (`DB::raw`, `DB::exec`, `DB::proc`)
 
-When you need custom SQL, `DB::raw`, `DB::exec`, and `DB::proc` enforce `&'static str` SQL (blocking `format!` injection at compile time) and automatically rewrite `?` placeholders to `@P1, @P2` (MSSQL) or `$1, $2` (Postgres) **only outside** `'...'` string literals and `--` / `/* ... */` comments:
+When you need custom SQL, `DB::raw` and `DB::exec` accept `&str` / `String` (and `DB::proc` validates procedure names via `Ident`) and automatically rewrite `?` placeholders to `@P1, @P2` (MSSQL) or `$1, $2` (Postgres) **only outside** `'...'` string literals and `--` / `/* ... */` comments:
 
 ```rust
 // SELECT returning Vec<Row> / Option<Row> / Option<T> / scalars
@@ -281,29 +282,40 @@ For `DB::raw` or `tx.table(...)`:
 
 ---
 
-## 8. Transactions (`DB::begin` & `DB::transaction`)
+## 8. Transactions & Ergonomic `TableQueryBuilder` (`DB::begin` & `DB::transaction`)
 
 ```rust
 // Closure-based auto-commit / auto-rollback
 let total = DB::transaction(&pool, |tx| async move {
-    tx.table("accounts").where_eq("id", 1).decrement("balance", 100.0).await?;
-    tx.table("accounts").where_eq("id", 2).increment("balance", 100.0).await?;
+    tx.table("accounts").where_eq("id", 1).decrement("balance", 100).await?;
+    tx.table("accounts").where_eq("id", 2).increment("balance", 100).await?;
     Ok::<_, sqlx::Error>(100.0)
 }).await?;
+
+// Multi-column order_by, OR filters, date helpers, and SQL Server TOP(n) / OFFSET-FETCH
+let tx = DB::begin(&pool).await?;
+let rows = tx.table("dbo.users AS u")
+    .where_eq("u.username", "123456") // Preserves Value::Text (NVARCHAR) — no nvarchar->bigint error
+    .or_where_group(|g| g.where_year("u.created_at", 2026).where_raw("u.is_active = ?", [1]))
+    .order_by("u.created_at", "DESC")
+    .order_by("u.id", "DESC")
+    .limit(100) // Emits `SELECT TOP (100)` on MSSQL, `LIMIT 100` on SQLite/PG/MySQL
+    .get()
+    .await?;
 ```
 
 ---
 
 ## 9. Benchmark (`pakem-orm` vs `sqlx` vs `sea-orm` vs `diesel-async`)
 
-Criterion (`cargo bench --bench orm_comparison`) on SQLite in-memory (`1,000` rows):
+Criterion (`cargo bench --bench orm_comparison`) on SQLite in-memory (`1,000` rows, `pakem-orm v0.4.1+` Full Native Pool):
 
 | Scenario | `sqlx_raw` (Baseline) | `pakem_orm_native` | `pakem_orm_query_builder` | `sea_orm` | `diesel_async` |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **1. `SELECT` 1 row by PK (`id = 42`)** | 37.14 µs | 37.45 µs | **20.06 µs** | 39.85 µs | 20.59 µs |
-| **2. `SELECT` filter + order + `LIMIT 50`** | 211.74 µs | **154.71 µs** | 200.81 µs | 177.52 µs | **132.24 µs** |
-| **3. `SELECT` all `1,000` rows** | 2.37 ms | **1.37 ms** | 2.72 ms | 1.49 ms | **0.90 ms** |
-| **4. `INSERT` 1 row (`save` / `insert`)** | 41.31 µs | **46.49 µs** (`save`) | — | 85.49 µs | **18.47 µs** |
+| **1. `SELECT` 1 row by PK (`id = 42`)** | 70.81 µs | 64.43 µs | **46.43 µs** | 72.43 µs | **26.32 µs** |
+| **2. `SELECT` filter + order + `LIMIT 50`** | 266.87 µs | **227.59 µs** | 234.99 µs | 233.29 µs | **167.05 µs** |
+| **3. `SELECT` all `1,000` rows** | 2.614 ms | **1.869 ms** | 2.650 ms | 1.890 ms | **1.301 ms** |
+| **4. `INSERT` 1 row (`save` / `insert`)** | 66.13 µs | **78.07 µs** (`save`) | — | 148.96 µs | **25.46 µs** |
 
 On **PostgreSQL** with `pg-fast` (`tokio-postgres`), `pakem-orm` is **0.2% to 23.3% faster** than `diesel-async` across all 6 `diesel_bench` scenarios. See [`.github/BENCHMARKS.md`](.github/BENCHMARKS.md) and [`benches/orm_comparison.rs`](benches/orm_comparison.rs).
 
