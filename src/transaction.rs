@@ -495,7 +495,6 @@ pub struct TableQueryBuilder {
     select_exprs: Vec<(Expr, Option<String>)>,
     conds: Vec<(Joiner, Cond)>,
     joins: Vec<JoinSpec>,
-    order_by: Option<String>,
     order_exprs: Vec<(Expr, &'static str)>,
     limit: Option<usize>,
     offset: Option<usize>,
@@ -532,7 +531,6 @@ impl TableQueryBuilder {
             select_exprs: Vec::new(),
             conds: Vec::new(),
             joins: Vec::new(),
-            order_by: None,
             order_exprs: Vec::new(),
             limit: None,
             offset: None,
@@ -955,12 +953,15 @@ impl TableQueryBuilder {
         self
     }
 
-    /// Urutkan hasil query
+    /// Urutkan hasil query (dapat dipanggil berantai untuk multi-kolom).
     pub fn order_by(mut self, column: &str, direction: &str) -> Self {
-        if let Err(e) = Ident::parse(column, &[]) {
-            self.record_error(e);
-            return self;
-        }
+        let ident = match Ident::parse(column, &[]) {
+            Ok(id) => id,
+            Err(e) => {
+                self.record_error(e);
+                return self;
+            }
+        };
         let dir = match direction.trim().to_ascii_uppercase().as_str() {
             "ASC" => "ASC",
             "DESC" => "DESC",
@@ -969,7 +970,8 @@ impl TableQueryBuilder {
                 return self;
             }
         };
-        self.order_by = Some(format!("{} {}", column.trim(), dir));
+        self.order_exprs
+            .push((Expr::Col(ident.inner().clone()), dir));
         self
     }
 
@@ -1141,6 +1143,196 @@ impl TableQueryBuilder {
         self
     }
 
+    /// Grup kondisi `OR (...)`.
+    pub fn or_where_group<F>(mut self, f: F) -> Self
+    where
+        F: FnOnce(Self) -> Self,
+    {
+        let sub = Self::new(self.tx.clone(), "sub");
+        let sub = f(sub);
+        if let Some(err) = sub.validation_error {
+            self.record_error(err);
+            return self;
+        }
+        if !sub.conds.is_empty() {
+            self.conds.push((Joiner::Or, Cond::Group(sub.conds)));
+        }
+        self
+    }
+
+    fn push_cmp_op<V: ToString>(
+        mut self,
+        joiner: Joiner,
+        column: &str,
+        operator: &str,
+        value: V,
+    ) -> Self {
+        let op = match Op::parse(operator) {
+            Ok(op) => op,
+            Err(e) => {
+                self.record_error(e);
+                return self;
+            }
+        };
+        match Ident::parse(column, &[]) {
+            Ok(ident) => {
+                self.conds.push((
+                    joiner,
+                    Cond::Cmp(ident, op, string_to_value(value.to_string())),
+                ));
+            }
+            Err(e) => self.record_error(e),
+        }
+        self
+    }
+
+    /// Filter `AND <column> <op> <value>` dengan operator tervalidasi (`=`, `!=`, `<`, `<=`, `>`, `>=`, `LIKE`, `NOT LIKE`).
+    pub fn where_op<V: ToString>(self, column: &str, operator: &str, value: V) -> Self {
+        self.push_cmp_op(Joiner::And, column, operator, value)
+    }
+
+    /// Filter `OR <column> <op> <value>` dengan operator tervalidasi (`=`, `!=`, `<`, `<=`, `>`, `>=`, `LIKE`, `NOT LIKE`).
+    pub fn or_where<V: ToString>(self, column: &str, operator: &str, value: V) -> Self {
+        self.push_cmp_op(Joiner::Or, column, operator, value)
+    }
+
+    /// Filter `OR column = value`.
+    pub fn or_where_eq<V: ToString>(self, column: &str, value: V) -> Self {
+        self.push_cmp(Joiner::Or, column, Op::Eq, value)
+    }
+
+    /// Filter `OR column != value`.
+    pub fn or_where_ne<V: ToString>(self, column: &str, value: V) -> Self {
+        self.push_cmp(Joiner::Or, column, Op::Ne, value)
+    }
+
+    /// Filter `OR column LIKE pattern`.
+    pub fn or_where_like<V: ToString>(self, column: &str, pattern: V) -> Self {
+        self.push_cmp(Joiner::Or, column, Op::Like, pattern)
+    }
+
+    /// Filter `OR column > value`.
+    pub fn or_where_gt<V: ToString>(self, column: &str, value: V) -> Self {
+        self.push_cmp(Joiner::Or, column, Op::Gt, value)
+    }
+
+    /// Filter `OR column >= value`.
+    pub fn or_where_gte<V: ToString>(self, column: &str, value: V) -> Self {
+        self.push_cmp(Joiner::Or, column, Op::Gte, value)
+    }
+
+    /// Filter `OR column < value`.
+    pub fn or_where_lt<V: ToString>(self, column: &str, value: V) -> Self {
+        self.push_cmp(Joiner::Or, column, Op::Lt, value)
+    }
+
+    /// Filter `OR column <= value`.
+    pub fn or_where_lte<V: ToString>(self, column: &str, value: V) -> Self {
+        self.push_cmp(Joiner::Or, column, Op::Lte, value)
+    }
+
+    /// Filter `OR column IS NULL`.
+    pub fn or_where_null(mut self, column: &str) -> Self {
+        match Ident::parse(column, &[]) {
+            Ok(ident) => self.conds.push((Joiner::Or, Cond::Null(ident, false))),
+            Err(e) => self.record_error(e),
+        }
+        self
+    }
+
+    /// Filter `OR column IS NOT NULL`.
+    pub fn or_where_not_null(mut self, column: &str) -> Self {
+        match Ident::parse(column, &[]) {
+            Ok(ident) => self.conds.push((Joiner::Or, Cond::Null(ident, true))),
+            Err(e) => self.record_error(e),
+        }
+        self
+    }
+
+    /// Escape hatch statis `AND (<raw_sql>)` dengan parameter bind terpisah (`?`).
+    pub fn where_raw(
+        mut self,
+        raw_sql: &'static str,
+        binds: impl IntoIterator<Item = Value>,
+    ) -> Self {
+        self.conds.push((
+            Joiner::And,
+            Cond::Raw(raw_sql.to_string(), binds.into_iter().collect()),
+        ));
+        self
+    }
+
+    /// Escape hatch statis `OR (<raw_sql>)` dengan parameter bind terpisah (`?`).
+    pub fn or_where_raw(
+        mut self,
+        raw_sql: &'static str,
+        binds: impl IntoIterator<Item = Value>,
+    ) -> Self {
+        self.conds.push((
+            Joiner::Or,
+            Cond::Raw(raw_sql.to_string(), binds.into_iter().collect()),
+        ));
+        self
+    }
+
+    /// Filter berdasarkan tanggal (tanpa komponen waktu) lintas dialek (`DATE(...)` / `CAST(... AS DATE)`).
+    pub fn where_date(mut self, column: &str, date: impl std::fmt::Display) -> Self {
+        match Ident::parse(column, &[]) {
+            Ok(ident) => self
+                .conds
+                .push((Joiner::And, Cond::DateEq(ident, Value::Text(date.to_string())))),
+            Err(e) => self.record_error(e),
+        }
+        self
+    }
+
+    /// Filter OR berdasarkan tanggal (tanpa komponen waktu) lintas dialek.
+    pub fn or_where_date(mut self, column: &str, date: impl std::fmt::Display) -> Self {
+        match Ident::parse(column, &[]) {
+            Ok(ident) => self
+                .conds
+                .push((Joiner::Or, Cond::DateEq(ident, Value::Text(date.to_string())))),
+            Err(e) => self.record_error(e),
+        }
+        self
+    }
+
+    /// Filter berdasarkan tahun dari kolom tanggal lintas dialek (`YEAR(...)` / `EXTRACT(YEAR FROM ...)` / `strftime('%Y', ...)`).
+    pub fn where_year(mut self, column: &str, year: i32) -> Self {
+        match Ident::parse(column, &[]) {
+            Ok(ident) => self.conds.push((Joiner::And, Cond::YearEq(ident, year))),
+            Err(e) => self.record_error(e),
+        }
+        self
+    }
+
+    /// Filter OR berdasarkan tahun dari kolom tanggal lintas dialek.
+    pub fn or_where_year(mut self, column: &str, year: i32) -> Self {
+        match Ident::parse(column, &[]) {
+            Ok(ident) => self.conds.push((Joiner::Or, Cond::YearEq(ident, year))),
+            Err(e) => self.record_error(e),
+        }
+        self
+    }
+
+    /// Filter berdasarkan bulan (`1..=12`) dari kolom tanggal lintas dialek.
+    pub fn where_month(mut self, column: &str, month: u32) -> Self {
+        match Ident::parse(column, &[]) {
+            Ok(ident) => self.conds.push((Joiner::And, Cond::MonthEq(ident, month))),
+            Err(e) => self.record_error(e),
+        }
+        self
+    }
+
+    /// Filter OR berdasarkan bulan (`1..=12`) dari kolom tanggal lintas dialek.
+    pub fn or_where_month(mut self, column: &str, month: u32) -> Self {
+        match Ident::parse(column, &[]) {
+            Ok(ident) => self.conds.push((Joiner::Or, Cond::MonthEq(ident, month))),
+            Err(e) => self.record_error(e),
+        }
+        self
+    }
+
     /// Terapkan filter kondisional jika `condition == true`.
     pub fn when<F>(self, condition: bool, callback: F) -> Self
     where
@@ -1246,23 +1438,7 @@ impl TableQueryBuilder {
         }
 
         // 4. ORDER BY
-        let mut order_parts = Vec::new();
-        if let Some(ref ord) = self.order_by {
-            let qualified_ord = if has_joins {
-                if let Some((col, dir)) = ord.split_once(' ') {
-                    if !col.contains('.') {
-                        format!("{}.{} {}", base_ref, col, dir)
-                    } else {
-                        ord.clone()
-                    }
-                } else {
-                    ord.clone()
-                }
-            } else {
-                ord.clone()
-            };
-            order_parts.push(qualified_ord);
-        }
+        let mut order_parts = Vec::with_capacity(self.order_exprs.len());
         for (expr, dir) in &self.order_exprs {
             let (ord_sql, ord_binds) = expr.compile(dialect, &alias_map, qualify, false)?;
             binds.extend(ord_binds);

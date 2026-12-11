@@ -1,6 +1,6 @@
 [package]
 name = "pakem-orm"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 rust-version = "1.85"
 description = "Standalone Eloquent-style async ORM for Rust with compile-time SQL, typed columns, and native SQLx pool execution"

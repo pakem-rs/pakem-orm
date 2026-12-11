@@ -6,6 +6,20 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [0.5.1] - 2026-12-11
+
+### ✨ Ergonomi `TableQueryBuilder` & `DB::raw` Fleksibel (`pakem-rs/framework#24`)
+- **Multi-Kolom `.order_by()` (`src/transaction.rs`)**:
+  - `TableQueryBuilder::order_by(col, dir)` kini mendorong ekspresi ke `order_exprs` sehingga dapat dirantai untuk lebih dari satu kolom (`ORDER BY col1 DESC, col2 DESC`).
+- **Filter `OR`, Raw, & Tanggal Lintas Dialek pada `TableQueryBuilder` (`src/transaction.rs`)**:
+  - Menambahkan `.where_op`, `.or_where`, `.or_where_eq`, `.or_where_ne`, `.or_where_like`, `.or_where_gt`, `.or_where_gte`, `.or_where_lt`, `.or_where_lte`, `.or_where_null`, `.or_where_not_null`, serta `.or_where_group(|g| ...)`.
+  - Menambahkan `.where_raw(sql, binds)` dan `.or_where_raw(sql, binds)`.
+  - Menambahkan `.where_date`, `.or_where_date`, `.where_year`, `.or_where_year`, `.where_month`, dan `.or_where_month`.
+- **Lifetime `DB::raw` & `DB::exec` (`src/facade.rs`)**:
+  - Melonggarkan `DB::raw` ke `impl Into<Cow<'a, str>>` (`RawQueryBuilder<'a>`) dan `DB::exec` ke `impl AsRef<str>` sehingga SQL berparameter lokal (`&String` / `&str`) dapat langsung dipakai dengan tetap mempertahankan placeholder `?` + `binds`.
+
+---
+
 ## [0.5.0] - 2026-12-11
 
 ### 🚀 Phase 8: Kompatibilitas Skema Lintas Database, Konsolidasi Jalur Native, & Penutupan `sqlx::Any`

@@ -13,6 +13,7 @@ use crate::transaction::try_any_row_to_json;
 use serde::de::DeserializeOwned;
 #[cfg(feature = "any-fallback")]
 use sqlx::Row as SqlxRow;
+use std::borrow::Cow;
 use std::fmt::Write;
 
 /// Konversi argumen bind untuk `DB::raw`, `DB::exec`, dan `DB::proc`.
@@ -275,14 +276,14 @@ pub fn compile_raw_placeholders(sql: &str, kind: DatabaseKind) -> String {
 /// Builder untuk eksekusi query SQL mentah berparameter (`DB::raw`).
 pub struct RawQueryBuilder<'a> {
     pool: &'a DatabasePool,
-    sql: &'static str,
+    sql: Cow<'a, str>,
     binds: Vec<NativeBind<'a>>,
 }
 
 impl<'a> RawQueryBuilder<'a> {
     /// Eksekusi query dan kembalikan seluruh baris sebagai `Vec<Row>`.
     pub async fn get(self) -> Result<Vec<Row>, sqlx::Error> {
-        let compiled = compile_raw_placeholders(self.sql, self.pool.kind);
+        let compiled = compile_raw_placeholders(self.sql.as_ref(), self.pool.kind);
         execute_raw_rows(self.pool, &compiled, &self.binds).await
     }
 
@@ -359,7 +360,7 @@ impl<'a> RawQueryBuilder<'a> {
 
     /// Ambil nilai kolom pertama baris pertama sebagai `Vec<u8>` (BLOB / VARBINARY / BYTEA).
     pub async fn value_bytes(self) -> Result<Option<Vec<u8>>, sqlx::Error> {
-        let compiled = compile_raw_placeholders(self.sql, self.pool.kind);
+        let compiled = compile_raw_placeholders(self.sql.as_ref(), self.pool.kind);
 
         #[cfg(feature = "mssql")]
         if self.pool.kind == DatabaseKind::Mssql {
@@ -535,26 +536,28 @@ pub struct DB;
 
 impl DB {
     /// Mulai query SQL mentah berparameter (`?` otomatis dikompilasi ke `@P1` / `$1` per dialek).
-    /// SQL wajib berupa `&'static str` agar tidak bisa dibangun dari input user dinamis.
+    /// Menerima `&'static str`, `&str` lokal, maupun `String` (misalnya untuk `WHERE` dinamis);
+    /// jangan pernah menyisipkan input user langsung ke string SQL — selalu gunakan placeholder `?` + `binds`.
     pub fn raw<'a>(
         pool: &'a DatabasePool,
-        sql: &'static str,
+        sql: impl Into<Cow<'a, str>>,
         binds: impl IntoRawBinds<'a>,
     ) -> RawQueryBuilder<'a> {
         RawQueryBuilder {
             pool,
-            sql,
+            sql: sql.into(),
             binds: binds.into_raw_binds(),
         }
     }
 
     /// Eksekusi perintah mutasi SQL mentah berparameter (`INSERT`, `UPDATE`, `DELETE`) dan kembalikan jumlah baris terdampak.
-    /// SQL wajib berupa `&'static str`.
+    /// Jangan pernah menyisipkan input user langsung ke string SQL — selalu gunakan placeholder `?` + `binds`.
     pub async fn exec<'a>(
         pool: &'a DatabasePool,
-        sql: &'static str,
+        sql: impl AsRef<str>,
         binds: impl IntoRawBinds<'a>,
     ) -> Result<u64, sqlx::Error> {
+        let sql = sql.as_ref();
         let bound = binds.into_raw_binds();
         if count_raw_placeholders(sql) > 0 || !bound.is_empty() {
             // Hanya validasi bila memakai placeholder `?` gaya Pakem (bukan `$1`/`@P1` langsung).
