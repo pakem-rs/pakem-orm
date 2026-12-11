@@ -206,6 +206,9 @@ pub fn try_any_row_to_json(row: &sqlx::any::AnyRow) -> Result<serde_json::Value,
 }
 
 fn string_to_value(s: String) -> Value {
+    if s.len() > 1 && s.starts_with('0') && !s.starts_with("0.") {
+        return Value::Text(s);
+    }
     if let Ok(n) = s.parse::<i64>() {
         Value::Int(n)
     } else if let Ok(f) = s.parse::<f64>() {
@@ -1078,13 +1081,10 @@ impl TableQueryBuilder {
         self
     }
 
-    fn push_cmp<V: ToString>(mut self, joiner: Joiner, column: &str, op: Op, value: V) -> Self {
+    fn push_cmp<V: Into<Value>>(mut self, joiner: Joiner, column: &str, op: Op, value: V) -> Self {
         match Ident::parse(column, &[]) {
             Ok(ident) => {
-                self.conds.push((
-                    joiner,
-                    Cond::Cmp(ident, op, string_to_value(value.to_string())),
-                ));
+                self.conds.push((joiner, Cond::Cmp(ident, op, value.into())));
             }
             Err(e) => self.record_error(e),
         }
@@ -1092,17 +1092,17 @@ impl TableQueryBuilder {
     }
 
     /// Filter WHERE column = value
-    pub fn where_eq<V: ToString>(self, column: &str, value: V) -> Self {
+    pub fn where_eq<V: Into<Value>>(self, column: &str, value: V) -> Self {
         self.push_cmp(Joiner::And, column, Op::Eq, value)
     }
 
     /// Filter WHERE column != value
-    pub fn where_ne<V: ToString>(self, column: &str, value: V) -> Self {
+    pub fn where_ne<V: Into<Value>>(self, column: &str, value: V) -> Self {
         self.push_cmp(Joiner::And, column, Op::Ne, value)
     }
 
     /// Filter WHERE column LIKE pattern
-    pub fn where_like<V: ToString>(self, column: &str, pattern: V) -> Self {
+    pub fn where_like<V: Into<Value>>(self, column: &str, pattern: V) -> Self {
         self.push_cmp(Joiner::And, column, Op::Like, pattern)
     }
 
@@ -1125,22 +1125,22 @@ impl TableQueryBuilder {
     }
 
     /// Filter WHERE column > value
-    pub fn where_gt<V: ToString>(self, column: &str, value: V) -> Self {
+    pub fn where_gt<V: Into<Value>>(self, column: &str, value: V) -> Self {
         self.push_cmp(Joiner::And, column, Op::Gt, value)
     }
 
     /// Filter WHERE column >= value
-    pub fn where_gte<V: ToString>(self, column: &str, value: V) -> Self {
+    pub fn where_gte<V: Into<Value>>(self, column: &str, value: V) -> Self {
         self.push_cmp(Joiner::And, column, Op::Gte, value)
     }
 
     /// Filter WHERE column < value
-    pub fn where_lt<V: ToString>(self, column: &str, value: V) -> Self {
+    pub fn where_lt<V: Into<Value>>(self, column: &str, value: V) -> Self {
         self.push_cmp(Joiner::And, column, Op::Lt, value)
     }
 
     /// Filter WHERE column <= value
-    pub fn where_lte<V: ToString>(self, column: &str, value: V) -> Self {
+    pub fn where_lte<V: Into<Value>>(self, column: &str, value: V) -> Self {
         self.push_cmp(Joiner::And, column, Op::Lte, value)
     }
 
@@ -1236,7 +1236,7 @@ impl TableQueryBuilder {
         self
     }
 
-    fn push_cmp_op<V: ToString>(
+    fn push_cmp_op<V: Into<Value>>(
         mut self,
         joiner: Joiner,
         column: &str,
@@ -1252,10 +1252,7 @@ impl TableQueryBuilder {
         };
         match Ident::parse(column, &[]) {
             Ok(ident) => {
-                self.conds.push((
-                    joiner,
-                    Cond::Cmp(ident, op, string_to_value(value.to_string())),
-                ));
+                self.conds.push((joiner, Cond::Cmp(ident, op, value.into())));
             }
             Err(e) => self.record_error(e),
         }
@@ -1263,47 +1260,47 @@ impl TableQueryBuilder {
     }
 
     /// Filter `AND <column> <op> <value>` dengan operator tervalidasi (`=`, `!=`, `<`, `<=`, `>`, `>=`, `LIKE`, `NOT LIKE`).
-    pub fn where_op<V: ToString>(self, column: &str, operator: &str, value: V) -> Self {
+    pub fn where_op<V: Into<Value>>(self, column: &str, operator: &str, value: V) -> Self {
         self.push_cmp_op(Joiner::And, column, operator, value)
     }
 
     /// Filter `OR <column> <op> <value>` dengan operator tervalidasi (`=`, `!=`, `<`, `<=`, `>`, `>=`, `LIKE`, `NOT LIKE`).
-    pub fn or_where<V: ToString>(self, column: &str, operator: &str, value: V) -> Self {
+    pub fn or_where<V: Into<Value>>(self, column: &str, operator: &str, value: V) -> Self {
         self.push_cmp_op(Joiner::Or, column, operator, value)
     }
 
     /// Filter `OR column = value`.
-    pub fn or_where_eq<V: ToString>(self, column: &str, value: V) -> Self {
+    pub fn or_where_eq<V: Into<Value>>(self, column: &str, value: V) -> Self {
         self.push_cmp(Joiner::Or, column, Op::Eq, value)
     }
 
     /// Filter `OR column != value`.
-    pub fn or_where_ne<V: ToString>(self, column: &str, value: V) -> Self {
+    pub fn or_where_ne<V: Into<Value>>(self, column: &str, value: V) -> Self {
         self.push_cmp(Joiner::Or, column, Op::Ne, value)
     }
 
     /// Filter `OR column LIKE pattern`.
-    pub fn or_where_like<V: ToString>(self, column: &str, pattern: V) -> Self {
+    pub fn or_where_like<V: Into<Value>>(self, column: &str, pattern: V) -> Self {
         self.push_cmp(Joiner::Or, column, Op::Like, pattern)
     }
 
     /// Filter `OR column > value`.
-    pub fn or_where_gt<V: ToString>(self, column: &str, value: V) -> Self {
+    pub fn or_where_gt<V: Into<Value>>(self, column: &str, value: V) -> Self {
         self.push_cmp(Joiner::Or, column, Op::Gt, value)
     }
 
     /// Filter `OR column >= value`.
-    pub fn or_where_gte<V: ToString>(self, column: &str, value: V) -> Self {
+    pub fn or_where_gte<V: Into<Value>>(self, column: &str, value: V) -> Self {
         self.push_cmp(Joiner::Or, column, Op::Gte, value)
     }
 
     /// Filter `OR column < value`.
-    pub fn or_where_lt<V: ToString>(self, column: &str, value: V) -> Self {
+    pub fn or_where_lt<V: Into<Value>>(self, column: &str, value: V) -> Self {
         self.push_cmp(Joiner::Or, column, Op::Lt, value)
     }
 
     /// Filter `OR column <= value`.
-    pub fn or_where_lte<V: ToString>(self, column: &str, value: V) -> Self {
+    pub fn or_where_lte<V: Into<Value>>(self, column: &str, value: V) -> Self {
         self.push_cmp(Joiner::Or, column, Op::Lte, value)
     }
 
@@ -1495,7 +1492,18 @@ impl TableQueryBuilder {
             self.select.clone()
         };
 
-        let mut sql = format!("SELECT {} FROM {}", select_clause, self.build_from_clause());
+        let use_mssql_top =
+            dialect == DatabaseKind::Mssql && self.limit.is_some() && self.offset.is_none();
+        let mut sql = if use_mssql_top {
+            format!(
+                "SELECT TOP ({}) {} FROM {}",
+                self.limit.unwrap_or(0),
+                select_clause,
+                self.build_from_clause()
+            )
+        } else {
+            format!("SELECT {} FROM {}", select_clause, self.build_from_clause())
+        };
 
         // 2. JOIN
         if has_joins {
@@ -1524,11 +1532,24 @@ impl TableQueryBuilder {
             sql.push_str(&format!(" ORDER BY {}", order_parts.join(", ")));
         }
 
-        if let Some(lim) = self.limit {
-            sql.push_str(&format!(" LIMIT {}", lim));
-        }
-        if let Some(off) = self.offset {
-            sql.push_str(&format!(" OFFSET {}", off));
+        if dialect == DatabaseKind::Mssql {
+            if !use_mssql_top && (self.limit.is_some() || self.offset.is_some()) {
+                if order_parts.is_empty() {
+                    sql.push_str(" ORDER BY (SELECT NULL)");
+                }
+                let off = self.offset.unwrap_or(0);
+                sql.push_str(&format!(" OFFSET {} ROWS", off));
+                if let Some(lim) = self.limit {
+                    sql.push_str(&format!(" FETCH NEXT {} ROWS ONLY", lim));
+                }
+            }
+        } else {
+            if let Some(lim) = self.limit {
+                sql.push_str(&format!(" LIMIT {}", lim));
+            }
+            if let Some(off) = self.offset {
+                sql.push_str(&format!(" OFFSET {}", off));
+            }
         }
 
         Ok(Compiled {
@@ -2424,5 +2445,55 @@ impl<'a> DbSource<'a> {
             DbSource::Pool(p) => p.prepare_sql(sql),
             DbSource::Tx(t) => t.prepare_sql(sql),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn issue25_mssql_table_limit_emits_top_and_preserves_string_binds() {
+        let pool = DatabasePool::connect("sqlite::memory:").await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        tx.kind = DatabaseKind::Mssql;
+
+        let (sql_top, _) = TableQueryBuilder::new(tx.clone(), "dbo.ap_spj_header as h")
+            .limit(100)
+            .to_sql_with_bindings()
+            .unwrap();
+        assert!(
+            sql_top.starts_with("SELECT TOP (100) "),
+            "expected SELECT TOP (100), got: {sql_top}"
+        );
+        assert!(
+            !sql_top.contains(" LIMIT "),
+            "MSSQL SQL must not contain LIMIT: {sql_top}"
+        );
+
+        let (sql_page, _) = TableQueryBuilder::new(tx.clone(), "dbo.ap_spj_header as h")
+            .limit(50)
+            .offset(10)
+            .to_sql_with_bindings()
+            .unwrap();
+        assert!(
+            sql_page.contains("ORDER BY (SELECT NULL) OFFSET 10 ROWS FETCH NEXT 50 ROWS ONLY"),
+            "unexpected MSSQL offset/fetch SQL: {sql_page}"
+        );
+
+        let (sql_where, binds) = TableQueryBuilder::new(tx, "dbo.users")
+            .where_eq("username", "123456")
+            .where_eq("id", 42i64)
+            .to_sql_with_bindings()
+            .unwrap();
+        let upper_where = sql_where.to_ascii_uppercase();
+        assert!(
+            upper_where.contains("@P1") && upper_where.contains("@P2"),
+            "unexpected where SQL: {sql_where}"
+        );
+        assert_eq!(
+            binds,
+            vec![Value::Text("123456".to_string()), Value::Int(42)]
+        );
     }
 }

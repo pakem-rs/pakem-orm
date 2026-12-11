@@ -6,6 +6,18 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [0.5.3] - 2026-12-12
+
+### 🐛 Perbaikan MSSQL `TOP (n)` & Tipe Binding `TableQueryBuilder` (`pakem-rs/framework#25`)
+- **Dialect-Aware `limit` & `offset` di `TableQueryBuilder::compile_select_checked` (`src/transaction.rs`)**:
+  - Untuk `DatabaseKind::Mssql` tanpa `offset`, `.limit(n)` kini menghasilkan `SELECT TOP (n) ...` (kompatibel dengan SQL Server 2008/2012+) alih-alih `LIMIT n`.
+  - Untuk `DatabaseKind::Mssql` dengan `offset`, kini menghasilkan `ORDER BY (SELECT NULL) OFFSET ... ROWS` (dan `FETCH NEXT ... ROWS ONLY` bila `limit` disetel).
+- **Preservasi Tipe String vs Integer pada Filter `TableQueryBuilder` (`src/transaction.rs`)**:
+  - Mengubah metode filter `TableQueryBuilder` (`where_eq`, `where_ne`, `where_like`, `where_gt`, `where_gte`, `where_lt`, `where_lte`, `where_op`, `or_where`, `or_where_*`) dari `V: ToString` + `string_to_value` menjadi `V: Into<Value>`, sehingga string numerik (seperti `where_eq("username", "123456")`) tetap di-bind sebagai `NVARCHAR` dan tidak memicu error SQL Server `Error converting data type nvarchar to bigint (code: 8114)`.
+  - Memperbarui `string_to_value` agar nilai dengan *leading zero* (mis. `"00123"`) tetap menjadi `Value::Text`.
+
+---
+
 ## [0.5.2] - 2026-12-11
 
 ### 🐛 Perbaikan Parameter Binding MSSQL di `TableQueryBuilder` (`src/transaction.rs`)
