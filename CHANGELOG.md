@@ -6,6 +6,14 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [0.5.2] - 2026-12-11
+
+### 🐛 Perbaikan Parameter Binding MSSQL di `TableQueryBuilder` (`src/transaction.rs`)
+- Mengganti `conn.simple_query(&compiled.sql)` dan `execute_raw(&sql)` tanpa bind pada seluruh cabang `TxInner::Mssql` di `TableQueryBuilder` (`get`, `count_expr`, `decrement`, `increment`, `insert`, `update`, `delete`, `restore`, `force_delete`) dengan `tiberius::Query::new` + helper `bind_mssql_value`, `tx_fetch_rows_mssql`, `tx_fetch_count_mssql`, dan `tx_execute_values_mssql`.
+- Memperbaiki error `Must declare the scalar variable "@P1"` saat memakai `req.table(...).where_eq(...).get()` / `.first()` / `.count()` / mutasi berparameter pada SQL Server.
+
+---
+
 ## [0.5.1] - 2026-12-11
 
 ### ✨ Ergonomi `TableQueryBuilder` & `DB::raw` Fleksibel (`pakem-rs/framework#24`)

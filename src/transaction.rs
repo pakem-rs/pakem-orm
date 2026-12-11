@@ -31,6 +31,82 @@ pub enum TxInner {
     Mssql(Option<bb8::PooledConnection<'static, bb8_tiberius::ConnectionManager>>),
 }
 
+#[cfg(feature = "mssql")]
+fn bind_mssql_value<'a>(query: &mut tiberius::Query<'a>, val: &'a Value) {
+    match val {
+        Value::Null => query.bind(Option::<i64>::None),
+        Value::Bool(v) => query.bind(*v),
+        Value::Int(v) => query.bind(*v),
+        Value::UInt(v) => {
+            if let Ok(i) = i64::try_from(*v) {
+                query.bind(i);
+            } else {
+                query.bind(v.to_string());
+            }
+        }
+        Value::Float(v) => query.bind(*v),
+        Value::Text(s) => query.bind(s.as_str()),
+        Value::Bytes(b) => query.bind(b.as_slice()),
+        Value::Date(d) => query.bind(*d),
+        Value::DateTime(dt) => query.bind(*dt),
+        Value::Decimal(dec) => query.bind(dec.to_string()),
+        Value::Uuid(u) => query.bind(*u),
+    }
+}
+
+#[cfg(feature = "mssql")]
+async fn tx_fetch_rows_mssql(
+    conn: &mut bb8::PooledConnection<'static, bb8_tiberius::ConnectionManager>,
+    sql: &str,
+    binds: &[Value],
+) -> Result<Vec<Row>, sqlx::Error> {
+    let mut query = tiberius::Query::new(sql);
+    for b in binds {
+        bind_mssql_value(&mut query, b);
+    }
+    let stream = query
+        .query(conn)
+        .await
+        .map_err(|e| sqlx::Error::Configuration(format!("Error query MSSQL: {}", e).into()))?;
+    let rows = stream
+        .into_first_result()
+        .await
+        .map_err(|e| sqlx::Error::Configuration(format!("Error row MSSQL: {}", e).into()))?;
+    rows.iter()
+        .map(|r| crate::mssql_adapter::try_row_to_json(r).map(Row))
+        .collect()
+}
+
+#[cfg(feature = "mssql")]
+async fn tx_execute_values_mssql(
+    conn: &mut bb8::PooledConnection<'static, bb8_tiberius::ConnectionManager>,
+    sql: &str,
+    binds: &[Value],
+) -> Result<u64, sqlx::Error> {
+    let mut query = tiberius::Query::new(sql);
+    for b in binds {
+        bind_mssql_value(&mut query, b);
+    }
+    let res = query
+        .execute(conn)
+        .await
+        .map_err(|e| sqlx::Error::Configuration(format!("Error execute MSSQL: {}", e).into()))?;
+    Ok(res.total())
+}
+
+#[cfg(feature = "mssql")]
+async fn tx_fetch_count_mssql(
+    conn: &mut bb8::PooledConnection<'static, bb8_tiberius::ConnectionManager>,
+    sql: &str,
+    binds: &[Value],
+) -> Result<i64, sqlx::Error> {
+    let mut rows = tx_fetch_rows_mssql(conn, sql, binds).await?;
+    let Some(first) = rows.drain(..).next() else {
+        return Ok(0);
+    };
+    first.int("count")
+}
+
 async fn tx_fetch_rows_native<DB>(
     tx: &mut SqlxTransaction<'static, DB>,
     sql: &str,
@@ -1518,20 +1594,10 @@ impl TableQueryBuilder {
             }
             #[cfg(feature = "mssql")]
             TxInner::Mssql(opt) => {
-                if let Some(conn) = opt.as_mut() {
-                    let stream = conn.simple_query(&compiled.sql).await.map_err(|e| {
-                        sqlx::Error::Configuration(format!("Error query MSSQL: {}", e).into())
-                    })?;
-                    let rows = stream.into_first_result().await.map_err(|e| {
-                        sqlx::Error::Configuration(format!("Error row MSSQL: {}", e).into())
-                    })?;
-                    Ok(rows
-                        .iter()
-                        .map(|r| Row(crate::mssql_adapter::row_to_json(r)))
-                        .collect())
-                } else {
-                    Err(sqlx::Error::Configuration("Transaksi sudah ditutup".into()))
-                }
+                let conn = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_fetch_rows_mssql(conn, &compiled.sql, &compiled.binds).await
             }
         }
     }
@@ -1715,10 +1781,11 @@ impl TableQueryBuilder {
                 }
             }
             #[cfg(feature = "mssql")]
-            TxInner::Mssql(_) => {
-                drop(lock);
-                let rows = self.get().await?;
-                Ok(rows.len() as i64)
+            TxInner::Mssql(opt) => {
+                let conn = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_fetch_count_mssql(conn, &sql, &binds).await
             }
         }
     }
@@ -1777,13 +1844,11 @@ impl TableQueryBuilder {
                 }
             }
             #[cfg(feature = "mssql")]
-            TxInner::Mssql(_) => {
-                let sql = format!(
-                    "UPDATE {} SET {} = {} - {}{}",
-                    self.table, column, column, amount, where_clause
-                );
-                drop(lock);
-                self.tx.execute_raw(&sql).await
+            TxInner::Mssql(opt) => {
+                let conn = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_execute_values_mssql(conn, &sql, &all_binds).await
             }
         }
     }
@@ -1842,13 +1907,11 @@ impl TableQueryBuilder {
                 }
             }
             #[cfg(feature = "mssql")]
-            TxInner::Mssql(_) => {
-                let sql = format!(
-                    "UPDATE {} SET {} = {} + {}{}",
-                    self.table, column, column, amount, where_clause
-                );
-                drop(lock);
-                self.tx.execute_raw(&sql).await
+            TxInner::Mssql(opt) => {
+                let conn = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_execute_values_mssql(conn, &sql, &all_binds).await
             }
         }
     }
@@ -1929,19 +1992,11 @@ impl TableQueryBuilder {
                 }
             }
             #[cfg(feature = "mssql")]
-            TxInner::Mssql(_) => {
-                let safe_vals: Vec<String> = pairs
-                    .iter()
-                    .map(|(_, v)| format!("'{}'", v.replace('\'', "''")))
-                    .collect();
-                let sql = format!(
-                    "INSERT INTO {} ({}) VALUES ({})",
-                    self.table,
-                    cols.join(", "),
-                    safe_vals.join(", ")
-                );
-                drop(lock);
-                self.tx.execute_raw(&sql).await
+            TxInner::Mssql(opt) => {
+                let conn = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_execute_values_mssql(conn, &sql, &insert_binds).await
             }
         }
     }
@@ -2142,19 +2197,11 @@ impl TableQueryBuilder {
                 }
             }
             #[cfg(feature = "mssql")]
-            TxInner::Mssql(_) => {
-                let safe_sets: Vec<String> = pairs
-                    .iter()
-                    .map(|(k, v)| format!("{} = '{}'", k, v.replace('\'', "''")))
-                    .collect();
-                let sql = format!(
-                    "UPDATE {} SET {}{}",
-                    self.table,
-                    safe_sets.join(", "),
-                    where_clause
-                );
-                drop(lock);
-                self.tx.execute_raw(&sql).await
+            TxInner::Mssql(opt) => {
+                let conn = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_execute_values_mssql(conn, &sql, &all_binds).await
             }
         }
     }
@@ -2212,9 +2259,11 @@ impl TableQueryBuilder {
                     }
                 }
                 #[cfg(feature = "mssql")]
-                TxInner::Mssql(_) => {
-                    drop(lock);
-                    self.tx.execute_raw(&sql).await
+                TxInner::Mssql(opt) => {
+                    let conn = opt.as_mut().ok_or_else(|| {
+                        sqlx::Error::Configuration("Transaksi sudah ditutup".into())
+                    })?;
+                    tx_execute_values_mssql(conn, &sql, &compiled_where.binds).await
                 }
             }
         } else {
@@ -2275,9 +2324,11 @@ impl TableQueryBuilder {
                 }
             }
             #[cfg(feature = "mssql")]
-            TxInner::Mssql(_) => {
-                drop(lock);
-                self.tx.execute_raw(&sql).await
+            TxInner::Mssql(opt) => {
+                let conn = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_execute_values_mssql(conn, &sql, &compiled_where.binds).await
             }
         }
     }
@@ -2331,10 +2382,11 @@ impl TableQueryBuilder {
                 }
             }
             #[cfg(feature = "mssql")]
-            TxInner::Mssql(_) => {
-                let sql = format!("DELETE FROM {}{}", self.table, where_clause);
-                drop(lock);
-                self.tx.execute_raw(&sql).await
+            TxInner::Mssql(opt) => {
+                let conn = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_execute_values_mssql(conn, &sql, &compiled_where.binds).await
             }
         }
     }
