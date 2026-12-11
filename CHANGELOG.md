@@ -6,6 +6,16 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [0.5.4] - 2026-12-12
+
+### 🐛 Perbaikan Kompilasi `--all-features` (`pg-fast` & `any-fallback`)
+- **Dukungan Tipe Lanjutan di `pg-fast` (`src/row_decoder.rs`)**:
+  - Menambahkan trait `FromTokioPgField` dan `try_get_tokio_pg_field` untuk `u64`, `NaiveDate`, `NaiveDateTime`, `Decimal`, `serde_json::Value`, dan `Option<T>`.
+- **Binding `any-fallback` Tanpa Batas Lifetime (`src/row_decoder.rs`)**:
+  - Menambahkan `bind_model_fields_to_any` agar `save()` di `pakem-derive 1.3.3` dapat mengikat `NaiveDate`, `NaiveDateTime`, `Decimal`, `serde_json::Value`, dan `u64` ke `sqlx::Any` secara aman.
+
+---
+
 ## [0.5.3] - 2026-12-12
 
 ### 🐛 Perbaikan MSSQL `TOP (n)` & Tipe Binding `TableQueryBuilder` (`pakem-rs/framework#25`)

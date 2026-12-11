@@ -1425,3 +1425,146 @@ pub fn bind_model_fields_to_native<'a, DB: crate::native::NativeBackend>(
     }
     Ok(())
 }
+
+#[cfg(feature = "any-fallback")]
+pub fn bind_model_fields_to_any(
+    args: &mut sqlx::any::AnyArguments<'_>,
+    fields: &[&dyn ToModelBind],
+) -> Result<(), Error> {
+    use sqlx::Arguments;
+    for f in fields {
+        match f.to_model_bind() {
+            crate::native::NativeBind::Null => {
+                let _ = args.add(Option::<i64>::None);
+            }
+            crate::native::NativeBind::Bool(v) => {
+                let _ = args.add(v);
+            }
+            crate::native::NativeBind::I32(v) => {
+                let _ = args.add(v);
+            }
+            crate::native::NativeBind::I64(v) => {
+                let _ = args.add(v);
+            }
+            crate::native::NativeBind::U64(v) => {
+                let _ = args.add(v as i64);
+            }
+            crate::native::NativeBind::F64(v) => {
+                let _ = args.add(v);
+            }
+            crate::native::NativeBind::Str(v) => {
+                let _ = args.add(v.to_string());
+            }
+            crate::native::NativeBind::String(v) => {
+                let _ = args.add(v);
+            }
+            crate::native::NativeBind::Bytes(v) => {
+                let _ = args.add(v.to_vec());
+            }
+            crate::native::NativeBind::OwnedBytes(v) => {
+                let _ = args.add(v);
+            }
+            crate::native::NativeBind::Date(d) => {
+                let _ = args.add(d.format("%Y-%m-%d").to_string());
+            }
+            crate::native::NativeBind::DateTime(dt) => {
+                let _ = args.add(dt.format("%Y-%m-%d %H:%M:%S%.f").to_string());
+            }
+            crate::native::NativeBind::Decimal(dec) => {
+                let _ = args.add(dec.to_string());
+            }
+            crate::native::NativeBind::Uuid(u) => {
+                let _ = args.add(u.to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "pg-fast")]
+pub trait FromTokioPgField: Sized {
+    fn from_tokio_pg(row: &tokio_postgres::Row, idx: usize) -> Result<Self, tokio_postgres::Error>;
+}
+
+#[cfg(feature = "pg-fast")]
+pub fn try_get_tokio_pg_field<T: FromTokioPgField>(
+    row: &tokio_postgres::Row,
+    idx: usize,
+) -> Result<T, tokio_postgres::Error> {
+    T::from_tokio_pg(row, idx)
+}
+
+#[cfg(feature = "pg-fast")]
+macro_rules! impl_from_tokio_pg_direct {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl FromTokioPgField for $ty {
+                #[inline]
+                fn from_tokio_pg(row: &tokio_postgres::Row, idx: usize) -> Result<Self, tokio_postgres::Error> {
+                    row.try_get(idx)
+                }
+            }
+        )+
+    };
+}
+
+#[cfg(feature = "pg-fast")]
+impl_from_tokio_pg_direct!(i8, i16, i32, i64, u32, f32, f64, bool, String, Vec<u8>);
+
+#[cfg(feature = "pg-fast")]
+impl FromTokioPgField for u64 {
+    #[inline]
+    fn from_tokio_pg(row: &tokio_postgres::Row, idx: usize) -> Result<Self, tokio_postgres::Error> {
+        let v: i64 = row.try_get(idx)?;
+        Ok(v.max(0) as u64)
+    }
+}
+
+#[cfg(feature = "pg-fast")]
+impl FromTokioPgField for chrono::NaiveDate {
+    fn from_tokio_pg(row: &tokio_postgres::Row, idx: usize) -> Result<Self, tokio_postgres::Error> {
+        let s: String = row.try_get(idx)?;
+        chrono::NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d")
+            .or_else(|_| Err(row.try_get::<_, bool>(usize::MAX).unwrap_err()))
+    }
+}
+
+#[cfg(feature = "pg-fast")]
+impl FromTokioPgField for chrono::NaiveDateTime {
+    fn from_tokio_pg(row: &tokio_postgres::Row, idx: usize) -> Result<Self, tokio_postgres::Error> {
+        let s: String = row.try_get(idx)?;
+        let t = s.trim();
+        chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%d %H:%M:%S%.f")
+            .or_else(|_| chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%dT%H:%M:%S%.f"))
+            .or_else(|_| chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%d %H:%M:%S"))
+            .or_else(|_| Err(row.try_get::<_, bool>(usize::MAX).unwrap_err()))
+    }
+}
+
+#[cfg(feature = "pg-fast")]
+impl FromTokioPgField for rust_decimal::Decimal {
+    fn from_tokio_pg(row: &tokio_postgres::Row, idx: usize) -> Result<Self, tokio_postgres::Error> {
+        let s: String = row.try_get(idx)?;
+        <rust_decimal::Decimal as std::str::FromStr>::from_str(s.trim())
+            .or_else(|_| Err(row.try_get::<_, bool>(usize::MAX).unwrap_err()))
+    }
+}
+
+#[cfg(feature = "pg-fast")]
+impl FromTokioPgField for serde_json::Value {
+    fn from_tokio_pg(row: &tokio_postgres::Row, idx: usize) -> Result<Self, tokio_postgres::Error> {
+        let s: String = row.try_get(idx)?;
+        serde_json::from_str(&s)
+            .or_else(|_| Err(row.try_get::<_, bool>(usize::MAX).unwrap_err()))
+    }
+}
+
+#[cfg(feature = "pg-fast")]
+impl<T: FromTokioPgField> FromTokioPgField for Option<T> {
+    fn from_tokio_pg(row: &tokio_postgres::Row, idx: usize) -> Result<Self, tokio_postgres::Error> {
+        match row.try_get::<_, Option<&str>>(idx) {
+            Ok(None) => Ok(None),
+            _ => T::from_tokio_pg(row, idx).map(Some),
+        }
+    }
+}
