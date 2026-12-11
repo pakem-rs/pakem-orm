@@ -10,6 +10,7 @@ pub enum VarcharLen {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SqlType {
+    Text,
     Varchar(VarcharLen),
     Nvarchar(VarcharLen),
     Char(u32),
@@ -17,12 +18,16 @@ pub enum SqlType {
     BigInt,
     Decimal(u8, u8),
     Date,
+    DateTime,
     Bit,
 }
 
 impl SqlType {
     pub fn parse(raw: &str) -> Result<Self, String> {
         let up = raw.trim().to_ascii_uppercase();
+        if up == "TEXT" {
+            return Ok(SqlType::Text);
+        }
         if up == "INT" {
             return Ok(SqlType::Int);
         }
@@ -32,10 +37,16 @@ impl SqlType {
         if up == "DATE" {
             return Ok(SqlType::Date);
         }
+        if up == "DATETIME" {
+            return Ok(SqlType::DateTime);
+        }
         if up == "BIT" {
             return Ok(SqlType::Bit);
         }
-        if let Some(inner) = up.strip_prefix("VARCHAR(").and_then(|s| s.strip_suffix(')')) {
+        if let Some(inner) = up
+            .strip_prefix("VARCHAR(")
+            .and_then(|s| s.strip_suffix(')'))
+        {
             let inner = inner.trim();
             return if inner == "MAX" {
                 Ok(SqlType::Varchar(VarcharLen::Max))
@@ -46,7 +57,10 @@ impl SqlType {
                     .map_err(|_| format!("Panjang VARCHAR tidak valid: {raw}"))
             };
         }
-        if let Some(inner) = up.strip_prefix("NVARCHAR(").and_then(|s| s.strip_suffix(')')) {
+        if let Some(inner) = up
+            .strip_prefix("NVARCHAR(")
+            .and_then(|s| s.strip_suffix(')'))
+        {
             let inner = inner.trim();
             return if inner == "MAX" {
                 Ok(SqlType::Nvarchar(VarcharLen::Max))
@@ -64,7 +78,10 @@ impl SqlType {
                 .map(SqlType::Char)
                 .map_err(|_| format!("Panjang CHAR tidak valid: {raw}"));
         }
-        if let Some(inner) = up.strip_prefix("DECIMAL(").and_then(|s| s.strip_suffix(')')) {
+        if let Some(inner) = up
+            .strip_prefix("DECIMAL(")
+            .and_then(|s| s.strip_suffix(')'))
+        {
             if let Some((p_str, s_str)) = inner.split_once(',') {
                 let p = p_str
                     .trim()
@@ -78,11 +95,16 @@ impl SqlType {
             }
             return Err(format!("Format DECIMAL harus DECIMAL(p,s): {raw}"));
         }
-        Err(format!("Tipe SQL tidak diizinkan dalam daftar putih: {raw}"))
+        Err(format!(
+            "Tipe SQL tidak diizinkan dalam daftar putih: {raw}"
+        ))
     }
 
     pub fn to_sql(self, dialect: DatabaseKind) -> String {
         match (self, dialect) {
+            (SqlType::Text, DatabaseKind::MySql) => "CHAR".into(),
+            (SqlType::Text, DatabaseKind::Mssql) => "NVARCHAR(MAX)".into(),
+            (SqlType::Text, _) => "TEXT".into(),
             (SqlType::Varchar(VarcharLen::Len(n)), DatabaseKind::MySql) => format!("CHAR({n})"),
             (SqlType::Varchar(VarcharLen::Max), DatabaseKind::MySql) => "CHAR".into(),
             (SqlType::Varchar(_), DatabaseKind::Sqlite) => "TEXT".into(),
@@ -108,7 +130,12 @@ impl SqlType {
             (SqlType::BigInt, DatabaseKind::Sqlite) => "INTEGER".into(),
             (SqlType::BigInt, _) => "BIGINT".into(),
             (SqlType::Decimal(p, s), _) => format!("DECIMAL({p},{s})"),
+            (SqlType::Date, DatabaseKind::Sqlite) => "TEXT".into(),
             (SqlType::Date, _) => "DATE".into(),
+            (SqlType::DateTime, DatabaseKind::Postgres) => "TIMESTAMP".into(),
+            (SqlType::DateTime, DatabaseKind::MySql) => "DATETIME".into(),
+            (SqlType::DateTime, DatabaseKind::Sqlite) => "TEXT".into(),
+            (SqlType::DateTime, DatabaseKind::Mssql) => "DATETIME2".into(),
             (SqlType::Bit, DatabaseKind::Postgres) => "BOOLEAN".into(),
             (SqlType::Bit, DatabaseKind::Sqlite) => "INTEGER".into(),
             (SqlType::Bit, _) => "BIT".into(),
@@ -147,13 +174,25 @@ impl Func {
             (Func::Concat, DatabaseKind::Sqlite) => format!("({})", args.join(" || ")),
             (Func::Concat, _) => format!("CONCAT({})", args.join(", ")),
             (Func::StringAgg, DatabaseKind::Mssql | DatabaseKind::Postgres) => {
-                format!("STRING_AGG({}, {})", args.first().map(|s| s.as_str()).unwrap_or(""), args.get(1).map(|s| s.as_str()).unwrap_or("','"))
+                format!(
+                    "STRING_AGG({}, {})",
+                    args.first().map(|s| s.as_str()).unwrap_or(""),
+                    args.get(1).map(|s| s.as_str()).unwrap_or("','")
+                )
             }
             (Func::StringAgg, DatabaseKind::MySql) => {
-                format!("GROUP_CONCAT({} SEPARATOR {})", args.first().map(|s| s.as_str()).unwrap_or(""), args.get(1).map(|s| s.as_str()).unwrap_or("','"))
+                format!(
+                    "GROUP_CONCAT({} SEPARATOR {})",
+                    args.first().map(|s| s.as_str()).unwrap_or(""),
+                    args.get(1).map(|s| s.as_str()).unwrap_or("','")
+                )
             }
             (Func::StringAgg, DatabaseKind::Sqlite) => {
-                format!("GROUP_CONCAT({}, {})", args.first().map(|s| s.as_str()).unwrap_or(""), args.get(1).map(|s| s.as_str()).unwrap_or("','"))
+                format!(
+                    "GROUP_CONCAT({}, {})",
+                    args.first().map(|s| s.as_str()).unwrap_or(""),
+                    args.get(1).map(|s| s.as_str()).unwrap_or("','")
+                )
             }
         }
     }

@@ -25,28 +25,44 @@ pub enum MssqlParam<'a> {
 }
 
 impl<'a> From<bool> for MssqlParam<'a> {
-    fn from(v: bool) -> Self { Self::Bool(v) }
+    fn from(v: bool) -> Self {
+        Self::Bool(v)
+    }
 }
 impl<'a> From<i32> for MssqlParam<'a> {
-    fn from(v: i32) -> Self { Self::I32(v) }
+    fn from(v: i32) -> Self {
+        Self::I32(v)
+    }
 }
 impl<'a> From<i64> for MssqlParam<'a> {
-    fn from(v: i64) -> Self { Self::I64(v) }
+    fn from(v: i64) -> Self {
+        Self::I64(v)
+    }
 }
 impl<'a> From<f64> for MssqlParam<'a> {
-    fn from(v: f64) -> Self { Self::F64(v) }
+    fn from(v: f64) -> Self {
+        Self::F64(v)
+    }
 }
 impl<'a> From<&'a str> for MssqlParam<'a> {
-    fn from(v: &'a str) -> Self { Self::Str(v) }
+    fn from(v: &'a str) -> Self {
+        Self::Str(v)
+    }
 }
 impl<'a> From<String> for MssqlParam<'a> {
-    fn from(v: String) -> Self { Self::String(v) }
+    fn from(v: String) -> Self {
+        Self::String(v)
+    }
 }
 impl<'a> From<&'a String> for MssqlParam<'a> {
-    fn from(v: &'a String) -> Self { Self::Str(v.as_str()) }
+    fn from(v: &'a String) -> Self {
+        Self::Str(v.as_str())
+    }
 }
 impl<'a> From<&'a [u8]> for MssqlParam<'a> {
-    fn from(v: &'a [u8]) -> Self { Self::Bytes(v) }
+    fn from(v: &'a [u8]) -> Self {
+        Self::Bytes(v)
+    }
 }
 impl<'a, T: Into<MssqlParam<'a>>> From<Option<T>> for MssqlParam<'a> {
     fn from(v: Option<T>) -> Self {
@@ -63,8 +79,16 @@ fn base64_encode(input: &[u8]) -> String {
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = chunk[0] as usize;
-        let b1 = if chunk.len() > 1 { chunk[1] as usize } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as usize } else { 0 };
+        let b1 = if chunk.len() > 1 {
+            chunk[1] as usize
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            chunk[2] as usize
+        } else {
+            0
+        };
         out.push(TABLE[b0 >> 2] as char);
         out.push(TABLE[((b0 & 0x03) << 4) | (b1 >> 4)] as char);
         if chunk.len() > 1 {
@@ -157,11 +181,19 @@ fn mssql_time_from_parts(increments: u64, scale: u8) -> chrono::NaiveTime {
 pub fn decode_column(name: &str, data: &ColumnData<'_>) -> Result<MssqlValue, sqlx::Error> {
     use tiberius::ColumnData as C;
     Ok(match data {
-        C::U8(v) => v.map(|x| MssqlValue::Int(x.into())).unwrap_or(MssqlValue::Null),
-        C::I16(v) => v.map(|x| MssqlValue::Int(x.into())).unwrap_or(MssqlValue::Null),
-        C::I32(v) => v.map(|x| MssqlValue::Int(x.into())).unwrap_or(MssqlValue::Null),
+        C::U8(v) => v
+            .map(|x| MssqlValue::Int(x.into()))
+            .unwrap_or(MssqlValue::Null),
+        C::I16(v) => v
+            .map(|x| MssqlValue::Int(x.into()))
+            .unwrap_or(MssqlValue::Null),
+        C::I32(v) => v
+            .map(|x| MssqlValue::Int(x.into()))
+            .unwrap_or(MssqlValue::Null),
         C::I64(v) => v.map(MssqlValue::Int).unwrap_or(MssqlValue::Null),
-        C::F32(v) => v.map(|x| MssqlValue::Float(x.into())).unwrap_or(MssqlValue::Null),
+        C::F32(v) => v
+            .map(|x| MssqlValue::Float(x.into()))
+            .unwrap_or(MssqlValue::Null),
         C::F64(v) => v.map(MssqlValue::Float).unwrap_or(MssqlValue::Null),
         C::Bit(v) => v.map(MssqlValue::Bool).unwrap_or(MssqlValue::Null),
         C::String(v) => v
@@ -175,16 +207,17 @@ pub fn decode_column(name: &str, data: &ColumnData<'_>) -> Result<MssqlValue, sq
             .unwrap_or(MssqlValue::Null),
         C::Numeric(v) => match v {
             Some(n) => {
-                let dec = rust_decimal::Decimal::try_from_i128_with_scale(
-                    n.value(),
-                    n.scale() as u32,
-                )
-                .map_err(|e| {
-                    sqlx::Error::Decode(
-                        format!("kolom \"{}\": gagal konversi Numeric ke Decimal: {}", name, e)
-                            .into(),
-                    )
-                })?;
+                let dec =
+                    rust_decimal::Decimal::try_from_i128_with_scale(n.value(), n.scale() as u32)
+                        .map_err(|e| {
+                            sqlx::Error::Decode(
+                                format!(
+                                    "kolom \"{}\": gagal konversi Numeric ke Decimal: {}",
+                                    name, e
+                                )
+                                .into(),
+                            )
+                        })?;
                 MssqlValue::Decimal(dec)
             }
             None => MssqlValue::Null,
@@ -224,17 +257,14 @@ pub fn decode_column(name: &str, data: &ColumnData<'_>) -> Result<MssqlValue, sq
                 let date = mssql_days_0001_date(dt2.date().days());
                 let time = mssql_time_from_parts(dt2.time().increments(), dt2.time().scale());
                 let naive = chrono::NaiveDateTime::new(date, time);
-                let offset = chrono::FixedOffset::east_opt((dto.offset() as i32) * 60).ok_or_else(
-                    || {
+                let offset =
+                    chrono::FixedOffset::east_opt((dto.offset() as i32) * 60).ok_or_else(|| {
                         sqlx::Error::Decode(
                             format!("kolom \"{}\": offset DateTimeOffset tidak valid", name).into(),
                         )
-                    },
-                )?;
-                let utc_dt = chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(
-                    naive,
-                    chrono::Utc,
-                );
+                    })?;
+                let utc_dt =
+                    chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(naive, chrono::Utc);
                 MssqlValue::DateTimeOffset(utc_dt.with_timezone(&offset))
             }
             None => MssqlValue::Null,
@@ -267,8 +297,7 @@ pub fn row_to_model<T: DeserializeOwned>(row: &tiberius::Row) -> Result<T, sqlx:
         let decoded = decode_column(col.name(), data)?;
         map.insert(col.name().to_string(), decoded.to_model_json());
     }
-    serde_json::from_value::<T>(Value::Object(map))
-        .map_err(|e| sqlx::Error::Decode(Box::new(e)))
+    serde_json::from_value::<T>(Value::Object(map)).map_err(|e| sqlx::Error::Decode(Box::new(e)))
 }
 
 /// Eksekusi SELECT query pada MSSQL dan petakan ke koleksi model `Vec<T>`
@@ -281,10 +310,9 @@ pub async fn query_models<T: DeserializeOwned>(
         sqlx::Error::Configuration("MSSQL pool belum terhubung atau fitur mssql tidak aktif".into())
     })?;
 
-    let mut conn = mssql_pool
-        .get()
-        .await
-        .map_err(|e| sqlx::Error::Configuration(format!("Gagal acquire koneksi MSSQL: {}", e).into()))?;
+    let mut conn = mssql_pool.get().await.map_err(|e| {
+        sqlx::Error::Configuration(format!("Gagal acquire koneksi MSSQL: {}", e).into())
+    })?;
 
     let stream = conn
         .simple_query(sql)
@@ -323,20 +351,17 @@ pub async fn count(pool: &DatabasePool, sql: &str) -> Result<i64, sqlx::Error> {
         sqlx::Error::Configuration("MSSQL pool belum terhubung atau fitur mssql tidak aktif".into())
     })?;
 
-    let mut conn = mssql_pool
-        .get()
-        .await
-        .map_err(|e| sqlx::Error::Configuration(format!("Gagal acquire koneksi MSSQL: {}", e).into()))?;
+    let mut conn = mssql_pool.get().await.map_err(|e| {
+        sqlx::Error::Configuration(format!("Gagal acquire koneksi MSSQL: {}", e).into())
+    })?;
 
-    let stream = conn
-        .simple_query(sql)
-        .await
-        .map_err(|e| sqlx::Error::Configuration(format!("MSSQL count query error: {}", e).into()))?;
+    let stream = conn.simple_query(sql).await.map_err(|e| {
+        sqlx::Error::Configuration(format!("MSSQL count query error: {}", e).into())
+    })?;
 
-    let rows = stream
-        .into_first_result()
-        .await
-        .map_err(|e| sqlx::Error::Configuration(format!("MSSQL count stream error: {}", e).into()))?;
+    let rows = stream.into_first_result().await.map_err(|e| {
+        sqlx::Error::Configuration(format!("MSSQL count stream error: {}", e).into())
+    })?;
 
     if let Some(row) = rows.first() {
         if let Some(val) = row.get::<i32, _>(0) {
@@ -357,20 +382,17 @@ pub async fn execute(pool: &DatabasePool, sql: &str) -> Result<u64, sqlx::Error>
         sqlx::Error::Configuration("MSSQL pool belum terhubung atau fitur mssql tidak aktif".into())
     })?;
 
-    let mut conn = mssql_pool
-        .get()
-        .await
-        .map_err(|e| sqlx::Error::Configuration(format!("Gagal acquire koneksi MSSQL: {}", e).into()))?;
+    let mut conn = mssql_pool.get().await.map_err(|e| {
+        sqlx::Error::Configuration(format!("Gagal acquire koneksi MSSQL: {}", e).into())
+    })?;
 
-    let stream = conn
-        .simple_query(sql)
-        .await
-        .map_err(|e| sqlx::Error::Configuration(format!("MSSQL execute query error: {}", e).into()))?;
+    let stream = conn.simple_query(sql).await.map_err(|e| {
+        sqlx::Error::Configuration(format!("MSSQL execute query error: {}", e).into())
+    })?;
 
-    let results = stream
-        .into_first_result()
-        .await
-        .map_err(|e| sqlx::Error::Configuration(format!("MSSQL execute stream error: {}", e).into()))?;
+    let results = stream.into_first_result().await.map_err(|e| {
+        sqlx::Error::Configuration(format!("MSSQL execute stream error: {}", e).into())
+    })?;
 
     Ok(results.len() as u64)
 }
@@ -382,21 +404,21 @@ pub async fn execute_insert_and_get_id(pool: &DatabasePool, sql: &str) -> Result
         sqlx::Error::Configuration("MSSQL pool belum terhubung atau fitur mssql tidak aktif".into())
     })?;
 
-    let mut conn = mssql_pool
-        .get()
-        .await
-        .map_err(|e| sqlx::Error::Configuration(format!("Gagal acquire koneksi MSSQL: {}", e).into()))?;
+    let mut conn = mssql_pool.get().await.map_err(|e| {
+        sqlx::Error::Configuration(format!("Gagal acquire koneksi MSSQL: {}", e).into())
+    })?;
 
-    let full_sql = format!("{}; SELECT CAST(SCOPE_IDENTITY() AS BIGINT) AS inserted_id;", sql);
-    let stream = conn
-        .simple_query(&full_sql)
-        .await
-        .map_err(|e| sqlx::Error::Configuration(format!("MSSQL insert query error: {}", e).into()))?;
+    let full_sql = format!(
+        "{}; SELECT CAST(SCOPE_IDENTITY() AS BIGINT) AS inserted_id;",
+        sql
+    );
+    let stream = conn.simple_query(&full_sql).await.map_err(|e| {
+        sqlx::Error::Configuration(format!("MSSQL insert query error: {}", e).into())
+    })?;
 
-    let rows = stream
-        .into_first_result()
-        .await
-        .map_err(|e| sqlx::Error::Configuration(format!("MSSQL insert stream error: {}", e).into()))?;
+    let rows = stream.into_first_result().await.map_err(|e| {
+        sqlx::Error::Configuration(format!("MSSQL insert stream error: {}", e).into())
+    })?;
 
     if let Some(row) = rows.first() {
         if let Some(id) = row.get::<i64, _>(0) {
@@ -435,20 +457,18 @@ pub async fn query_params<T: DeserializeOwned>(
         sqlx::Error::Configuration("MSSQL pool belum terhubung atau fitur mssql tidak aktif".into())
     })?;
 
-    let mut conn = mssql_pool
-        .get()
-        .await
-        .map_err(|e| sqlx::Error::Configuration(format!("Gagal acquire koneksi MSSQL: {}", e).into()))?;
+    let mut conn = mssql_pool.get().await.map_err(|e| {
+        sqlx::Error::Configuration(format!("Gagal acquire koneksi MSSQL: {}", e).into())
+    })?;
 
     let mut query = tiberius::Query::new(sql);
     for p in params {
         bind_mssql_param(&mut query, p);
     }
 
-    let stream = query
-        .query(&mut *conn)
-        .await
-        .map_err(|e| sqlx::Error::Configuration(format!("MSSQL query_params error: {}", e).into()))?;
+    let stream = query.query(&mut *conn).await.map_err(|e| {
+        sqlx::Error::Configuration(format!("MSSQL query_params error: {}", e).into())
+    })?;
 
     let rows = stream
         .into_first_result()
@@ -485,20 +505,18 @@ pub async fn execute_params(
         sqlx::Error::Configuration("MSSQL pool belum terhubung atau fitur mssql tidak aktif".into())
     })?;
 
-    let mut conn = mssql_pool
-        .get()
-        .await
-        .map_err(|e| sqlx::Error::Configuration(format!("Gagal acquire koneksi MSSQL: {}", e).into()))?;
+    let mut conn = mssql_pool.get().await.map_err(|e| {
+        sqlx::Error::Configuration(format!("Gagal acquire koneksi MSSQL: {}", e).into())
+    })?;
 
     let mut query = tiberius::Query::new(sql);
     for p in params {
         bind_mssql_param(&mut query, p);
     }
 
-    let res = query
-        .execute(&mut *conn)
-        .await
-        .map_err(|e| sqlx::Error::Configuration(format!("MSSQL execute_params error: {}", e).into()))?;
+    let res = query.execute(&mut *conn).await.map_err(|e| {
+        sqlx::Error::Configuration(format!("MSSQL execute_params error: {}", e).into())
+    })?;
 
     Ok(res.rows_affected().iter().sum())
 }
@@ -509,28 +527,41 @@ pub async fn execute_params(
 
 #[cfg(not(feature = "mssql"))]
 pub async fn query_models<T>(_pool: &DatabasePool, _sql: &str) -> Result<Vec<T>, sqlx::Error> {
-    Err(sqlx::Error::Configuration("Fitur mssql tidak diaktifkan pada build ini".into()))
+    Err(sqlx::Error::Configuration(
+        "Fitur mssql tidak diaktifkan pada build ini".into(),
+    ))
 }
 
 #[deprecated(note = "gunakan DB::raw")]
 #[cfg(not(feature = "mssql"))]
 pub async fn query_first<T>(_pool: &DatabasePool, _sql: &str) -> Result<Option<T>, sqlx::Error> {
-    Err(sqlx::Error::Configuration("Fitur mssql tidak diaktifkan pada build ini".into()))
+    Err(sqlx::Error::Configuration(
+        "Fitur mssql tidak diaktifkan pada build ini".into(),
+    ))
 }
 
 #[cfg(not(feature = "mssql"))]
 pub async fn count(_pool: &DatabasePool, _sql: &str) -> Result<i64, sqlx::Error> {
-    Err(sqlx::Error::Configuration("Fitur mssql tidak diaktifkan pada build ini".into()))
+    Err(sqlx::Error::Configuration(
+        "Fitur mssql tidak diaktifkan pada build ini".into(),
+    ))
 }
 
 #[cfg(not(feature = "mssql"))]
 pub async fn execute(_pool: &DatabasePool, _sql: &str) -> Result<u64, sqlx::Error> {
-    Err(sqlx::Error::Configuration("Fitur mssql tidak diaktifkan pada build ini".into()))
+    Err(sqlx::Error::Configuration(
+        "Fitur mssql tidak diaktifkan pada build ini".into(),
+    ))
 }
 
 #[cfg(not(feature = "mssql"))]
-pub async fn execute_insert_and_get_id(_pool: &DatabasePool, _sql: &str) -> Result<i64, sqlx::Error> {
-    Err(sqlx::Error::Configuration("Fitur mssql tidak diaktifkan pada build ini".into()))
+pub async fn execute_insert_and_get_id(
+    _pool: &DatabasePool,
+    _sql: &str,
+) -> Result<i64, sqlx::Error> {
+    Err(sqlx::Error::Configuration(
+        "Fitur mssql tidak diaktifkan pada build ini".into(),
+    ))
 }
 
 #[cfg(not(feature = "mssql"))]
@@ -539,7 +570,9 @@ pub async fn query_params<T>(
     _sql: &str,
     _params: &[MssqlParam<'_>],
 ) -> Result<Vec<T>, sqlx::Error> {
-    Err(sqlx::Error::Configuration("Fitur mssql tidak diaktifkan pada build ini".into()))
+    Err(sqlx::Error::Configuration(
+        "Fitur mssql tidak diaktifkan pada build ini".into(),
+    ))
 }
 
 #[deprecated(note = "gunakan DB::raw")]
@@ -549,7 +582,9 @@ pub async fn query_first_params<T>(
     _sql: &str,
     _params: &[MssqlParam<'_>],
 ) -> Result<Option<T>, sqlx::Error> {
-    Err(sqlx::Error::Configuration("Fitur mssql tidak diaktifkan pada build ini".into()))
+    Err(sqlx::Error::Configuration(
+        "Fitur mssql tidak diaktifkan pada build ini".into(),
+    ))
 }
 
 #[cfg(not(feature = "mssql"))]
@@ -558,7 +593,9 @@ pub async fn execute_params(
     _sql: &str,
     _params: &[MssqlParam<'_>],
 ) -> Result<u64, sqlx::Error> {
-    Err(sqlx::Error::Configuration("Fitur mssql tidak diaktifkan pada build ini".into()))
+    Err(sqlx::Error::Configuration(
+        "Fitur mssql tidak diaktifkan pada build ini".into(),
+    ))
 }
 
 #[cfg(all(test, feature = "mssql"))]
@@ -570,7 +607,8 @@ mod tests {
     fn wp1_decode_column_handles_binary_numeric_xml_datetime_and_null() {
         // Binary -> Bytes, to_json -> base64, to_model_json -> Vec<u8> array
         let png_bytes: &[u8] = &[0x89, 0x50, 0x4E, 0x47];
-        let val = decode_column("foto", &ColumnData::Binary(Some(Cow::Borrowed(png_bytes)))).unwrap();
+        let val =
+            decode_column("foto", &ColumnData::Binary(Some(Cow::Borrowed(png_bytes)))).unwrap();
         assert_eq!(val, MssqlValue::Bytes(png_bytes.to_vec()));
         assert_eq!(val.to_json(), Value::String("iVBORw==".to_string()));
         assert_eq!(
@@ -590,7 +628,10 @@ mod tests {
             dec_val,
             MssqlValue::Decimal(rust_decimal::Decimal::new(123456789012345, 2))
         );
-        assert_eq!(dec_val.to_json(), Value::String("1234567890123.45".to_string()));
+        assert_eq!(
+            dec_val.to_json(),
+            Value::String("1234567890123.45".to_string())
+        );
 
         // Xml -> Text
         let xml = tiberius::xml::XmlData::new("<root>ok</root>");
@@ -608,10 +649,7 @@ mod tests {
             decode_column("jam", &ColumnData::Time(Some(t))).unwrap(),
             MssqlValue::Time(_)
         ));
-        let dto = tiberius::time::DateTimeOffset::new(
-            tiberius::time::DateTime2::new(d, t),
-            420,
-        );
+        let dto = tiberius::time::DateTimeOffset::new(tiberius::time::DateTime2::new(d, t), 420);
         let dto_val = decode_column("masuk", &ColumnData::DateTimeOffset(Some(dto))).unwrap();
         assert!(matches!(dto_val, MssqlValue::DateTimeOffset(_)));
         assert!(dto_val.to_json().as_str().unwrap().contains("+07:00"));

@@ -43,11 +43,11 @@ async fn test_table_query_builder_insert_batch() {
     let pool = DatabasePool::connect("sqlite:file:pakem_batch_test?mode=memory&cache=shared")
         .await
         .unwrap();
-    let any_pool = pool.raw_pool();
+    let sqlite_pool = pool.sqlite().expect("native sqlite pool");
     pakem_orm::sqlx::query(
         "CREATE TABLE IF NOT EXISTS batch_items (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL)",
     )
-    .execute(any_pool)
+    .execute(sqlite_pool)
     .await
     .unwrap();
 

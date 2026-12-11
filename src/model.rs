@@ -12,9 +12,19 @@ use async_trait::async_trait;
 /// let user = User::find(&pool, 1).await?;
 /// let all  = User::all(&pool).await?;
 /// ```
+#[cfg(feature = "any-fallback")]
+pub trait ModelAnyRowCompat: for<'r> sqlx::FromRow<'r, sqlx::any::AnyRow> {}
+#[cfg(feature = "any-fallback")]
+impl<T: for<'r> sqlx::FromRow<'r, sqlx::any::AnyRow>> ModelAnyRowCompat for T {}
+
+#[cfg(not(feature = "any-fallback"))]
+pub trait ModelAnyRowCompat {}
+#[cfg(not(feature = "any-fallback"))]
+impl<T> ModelAnyRowCompat for T {}
+
 #[async_trait]
 pub trait Model:
-    Sized + Send + Sync + for<'r> sqlx::FromRow<'r, sqlx::any::AnyRow> + Unpin + serde::de::DeserializeOwned
+    Sized + Send + Sync + ModelAnyRowCompat + Unpin + serde::de::DeserializeOwned
 {
     /// Nama tabel di database (konstanta compile-time)
     const TABLE: &'static str;
@@ -72,7 +82,9 @@ pub trait Model:
     /// Decode satu baris `tokio_postgres::Row` berdasarkan posisi kolom (di-generate oleh `#[derive(PakemModel)]`).
     #[cfg(feature = "pg-fast")]
     fn from_tokio_pg_row(_row: &tokio_postgres::Row) -> Result<Self, tokio_postgres::Error> {
-        unreachable!("Model::from_tokio_pg_row belum diimplementasikan (gunakan #[derive(PakemModel)])")
+        unreachable!(
+            "Model::from_tokio_pg_row belum diimplementasikan (gunakan #[derive(PakemModel)])"
+        )
     }
 
     /// Decode satu baris `MySqlRow` berdasarkan posisi kolom (di-generate oleh `#[derive(PakemModel)]`).
@@ -84,6 +96,7 @@ pub trait Model:
     }
 
     /// Decode satu baris `AnyRow` secara toleran (di-generate oleh `#[derive(PakemModel)]`).
+    #[cfg(feature = "any-fallback")]
     fn from_any_row(row: &sqlx::any::AnyRow) -> Result<Self, sqlx::Error> {
         <Self as sqlx::FromRow<'_, sqlx::any::AnyRow>>::from_row(row)
     }
@@ -120,7 +133,11 @@ pub trait Model:
     }
 
     /// Shortcut query WHERE column LIKE pattern
-    fn where_like<'a, V>(pool: &'a DatabasePool, column: &'a str, pattern: V) -> QueryBuilder<'a, Self>
+    fn where_like<'a, V>(
+        pool: &'a DatabasePool,
+        column: &'a str,
+        pattern: V,
+    ) -> QueryBuilder<'a, Self>
     where
         V: Into<crate::cond::Value>,
     {
@@ -291,32 +308,33 @@ pub trait Model:
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        Self::query(pool)
-            .where_in("id", ids.to_vec())
-            .get()
-            .await
+        Self::query(pool).where_in("id", ids.to_vec()).get().await
     }
 
     /// Pulihkan record yang telah di-soft-delete (Laravel: restore)
     async fn restore(pool: &DatabasePool, id: i64) -> Result<bool, sqlx::Error> {
         let sql = format!("UPDATE {} SET deleted_at = NULL WHERE id = ?", Self::TABLE);
         let sql = pool.prepare_sql(&sql);
-        let res = sqlx::query(&sql).bind(id).execute(&pool.pool).await?;
-        Ok(res.rows_affected() > 0)
+        let rows =
+            crate::facade::execute_raw_mutation(pool, &sql, &[crate::native::NativeBind::I64(id)])
+                .await?;
+        Ok(rows > 0)
     }
 
     /// Hapus record secara permanen (Hard Delete) dari database (Laravel: forceDelete)
     async fn force_delete(pool: &DatabasePool, id: i64) -> Result<bool, sqlx::Error> {
         let sql = format!("DELETE FROM {} WHERE id = ?", Self::TABLE);
         let sql = pool.prepare_sql(&sql);
-        let res = sqlx::query(&sql).bind(id).execute(&pool.pool).await?;
-        Ok(res.rows_affected() > 0)
+        let rows =
+            crate::facade::execute_raw_mutation(pool, &sql, &[crate::native::NativeBind::I64(id)])
+                .await?;
+        Ok(rows > 0)
     }
 
     /// Kosongkan seluruh data tabel model (Laravel: truncate)
     async fn truncate(pool: &DatabasePool) -> Result<(), sqlx::Error> {
         let sql = format!("DELETE FROM {}", Self::TABLE);
-        sqlx::query(&sql).execute(&pool.pool).await?;
+        pool.execute_raw(&sql).await?;
         Ok(())
     }
 
@@ -357,22 +375,17 @@ pub trait Model:
             placeholders
         );
 
-        let mut query = sqlx::query(&sql);
-        for pair in &pairs {
-            query = query.bind(&pair.1);
-        }
+        let sql = pool.prepare_sql(&sql);
+        let binds: Vec<crate::native::NativeBind<'_>> = pairs
+            .iter()
+            .map(|p| crate::native::NativeBind::Str(p.1.as_str()))
+            .collect();
+        let _ = crate::facade::execute_raw_mutation(pool, &sql, &binds).await?;
 
-        let res = query.execute(&pool.pool).await?;
-        let inserted_id = res.last_insert_id().unwrap_or(0);
-
-        if inserted_id != 0 {
-            if let Ok(item) = Self::find(pool, inserted_id as i64).await {
-                return Ok(item);
-            }
-        }
-
-        // Fallback jika driver tidak mengembalikan last_insert_id (misal pada beberapa mode sqlite connection/any)
-        let last_item = Self::query(pool).order_by("id", "DESC").first_or_fail().await?;
+        let last_item = Self::query(pool)
+            .order_by("id", "DESC")
+            .first_or_fail()
+            .await?;
         Ok(last_item)
     }
 
@@ -497,14 +510,20 @@ impl IntoForeignKey for Option<i32> {
 #[macro_export]
 macro_rules! belongs_to {
     ($fn_name:ident : $related:ident, $fk:ident) => {
-        pub async fn $fn_name(&self, db: &$crate::connection::DatabasePool) -> $crate::orm::OrmResult<$related> {
+        pub async fn $fn_name(
+            &self,
+            db: &$crate::connection::DatabasePool,
+        ) -> $crate::orm::OrmResult<$related> {
             #[allow(unused_imports)]
             use $crate::model::IntoForeignKey;
             self.belongs_to(db, self.$fk.into_fk()).await
         }
     };
     ($fn_name:ident : $related:ident) => {
-        pub async fn $fn_name(&self, db: &$crate::connection::DatabasePool) -> $crate::orm::OrmResult<$related> {
+        pub async fn $fn_name(
+            &self,
+            db: &$crate::connection::DatabasePool,
+        ) -> $crate::orm::OrmResult<$related> {
             #[allow(unused_imports)]
             use $crate::model::IntoForeignKey;
             self.belongs_to(db, self.user_id.into_fk()).await
@@ -526,12 +545,18 @@ macro_rules! belongs_to {
 #[macro_export]
 macro_rules! has_many {
     ($fn_name:ident : $related:ident, $fk:expr) => {
-        pub async fn $fn_name(&self, db: &$crate::connection::DatabasePool) -> $crate::orm::OrmResult<Vec<$related>> {
+        pub async fn $fn_name(
+            &self,
+            db: &$crate::connection::DatabasePool,
+        ) -> $crate::orm::OrmResult<Vec<$related>> {
             self.has_many(db, $fk).await
         }
     };
     ($fn_name:ident : $related:ident) => {
-        pub async fn $fn_name(&self, db: &$crate::connection::DatabasePool) -> $crate::orm::OrmResult<Vec<$related>> {
+        pub async fn $fn_name(
+            &self,
+            db: &$crate::connection::DatabasePool,
+        ) -> $crate::orm::OrmResult<Vec<$related>> {
             let fk = format!("{}_id", Self::TABLE.trim_end_matches('s'));
             self.has_many(db, &fk).await
         }
@@ -551,12 +576,18 @@ macro_rules! has_many {
 #[macro_export]
 macro_rules! has_one {
     ($fn_name:ident : $related:ident, $fk:expr) => {
-        pub async fn $fn_name(&self, db: &$crate::connection::DatabasePool) -> $crate::orm::OrmResult<$related> {
+        pub async fn $fn_name(
+            &self,
+            db: &$crate::connection::DatabasePool,
+        ) -> $crate::orm::OrmResult<$related> {
             self.has_one(db, $fk).await
         }
     };
     ($fn_name:ident : $related:ident) => {
-        pub async fn $fn_name(&self, db: &$crate::connection::DatabasePool) -> $crate::orm::OrmResult<$related> {
+        pub async fn $fn_name(
+            &self,
+            db: &$crate::connection::DatabasePool,
+        ) -> $crate::orm::OrmResult<$related> {
             let fk = format!("{}_id", Self::TABLE.trim_end_matches('s'));
             self.has_one(db, &fk).await
         }
@@ -576,14 +607,23 @@ macro_rules! has_one {
 #[macro_export]
 macro_rules! belongs_to_many {
     ($fn_name:ident : $related:ident, $pivot:expr, $fk:expr, $rk:expr) => {
-        pub async fn $fn_name(&self, db: &$crate::connection::DatabasePool) -> $crate::orm::OrmResult<Vec<$related>> {
+        pub async fn $fn_name(
+            &self,
+            db: &$crate::connection::DatabasePool,
+        ) -> $crate::orm::OrmResult<Vec<$related>> {
             self.belongs_to_many(db, $pivot, $fk, $rk).await
         }
     };
     ($fn_name:ident : $related:ident, $pivot:expr) => {
-        pub async fn $fn_name(&self, db: &$crate::connection::DatabasePool) -> $crate::orm::OrmResult<Vec<$related>> {
+        pub async fn $fn_name(
+            &self,
+            db: &$crate::connection::DatabasePool,
+        ) -> $crate::orm::OrmResult<Vec<$related>> {
             let fk = format!("{}_id", Self::TABLE.trim_end_matches('s'));
-            let rk = format!("{}_id", <$related as $crate::model::Model>::TABLE.trim_end_matches('s'));
+            let rk = format!(
+                "{}_id",
+                <$related as $crate::model::Model>::TABLE.trim_end_matches('s')
+            );
             self.belongs_to_many(db, $pivot, &fk, &rk).await
         }
     };

@@ -1,5 +1,5 @@
 use pakem_derive::PakemModel;
-use pakem_orm::{string_agg, DatabaseKind, DatabasePool, DB};
+use pakem_orm::{DB, DatabaseKind, DatabasePool, string_agg};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PakemModel)]
@@ -42,7 +42,8 @@ fn wp6_string_agg_compiles_for_all_dialects() {
 
 #[tokio::test]
 async fn wp6_tsql_top_hint_cte_apply_and_string_agg_sqlite() {
-    let _ = sqlx::any::install_default_drivers();
+    #[cfg(feature = "any-fallback")]
+    sqlx::any::install_default_drivers();
     let pool = DatabasePool::connect("sqlite:file:phase7_tsql_test?mode=memory&cache=shared")
         .await
         .expect("connect sqlite memory");
@@ -59,9 +60,7 @@ async fn wp6_tsql_top_hint_cte_apply_and_string_agg_sqlite() {
         &pool,
         "INSERT INTO pegawai (kd_pegawai, nama, dept) VALUES (?, ?, ?), (?, ?, ?), (?, ?, ?)",
         [
-            "P01", "Ani", "IT",
-            "P02", "Budi", "IT",
-            "P03", "Citra", "HR",
+            "P01", "Ani", "IT", "P02", "Budi", "IT", "P03", "Citra", "HR",
         ],
     )
     .await

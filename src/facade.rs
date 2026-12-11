@@ -1,9 +1,17 @@
 use crate::connection::{DatabaseKind, DatabasePool};
 use crate::ident::Ident;
-use crate::native::{bind_any, IntoNativeBind, NativeBind};
+#[cfg(feature = "any-fallback")]
+use crate::native::bind_any;
+use crate::native::{
+    IntoNativeBind, NativeBind, execute_native_mutation, fetch_all_native_rows,
+    fetch_optional_bytes_native,
+};
 use crate::row::Row;
-use crate::transaction::{try_any_row_to_json, Transaction};
+use crate::transaction::Transaction;
+#[cfg(feature = "any-fallback")]
+use crate::transaction::try_any_row_to_json;
 use serde::de::DeserializeOwned;
+#[cfg(feature = "any-fallback")]
 use sqlx::Row as SqlxRow;
 use std::fmt::Write;
 
@@ -21,13 +29,17 @@ impl<'a> IntoRawBinds<'a> for () {
 
 impl<'a, const N: usize, T: IntoNativeBind<'a>> IntoRawBinds<'a> for [T; N] {
     fn into_raw_binds(self) -> Vec<NativeBind<'a>> {
-        self.into_iter().map(IntoNativeBind::into_native_bind).collect()
+        self.into_iter()
+            .map(IntoNativeBind::into_native_bind)
+            .collect()
     }
 }
 
 impl<'a, T: IntoNativeBind<'a>> IntoRawBinds<'a> for Vec<T> {
     fn into_raw_binds(self) -> Vec<NativeBind<'a>> {
-        self.into_iter().map(IntoNativeBind::into_native_bind).collect()
+        self.into_iter()
+            .map(IntoNativeBind::into_native_bind)
+            .collect()
     }
 }
 
@@ -38,6 +50,102 @@ impl<'a, T: IntoNativeBind<'a> + Clone> IntoRawBinds<'a> for &'a [T] {
             .map(IntoNativeBind::into_native_bind)
             .collect()
     }
+}
+
+macro_rules! dispatch_native_sql {
+    ($pool:expr, $fn_name:ident, $sql:expr, $binds:expr) => {{
+        #[cfg(feature = "mysql")]
+        if $pool.kind == DatabaseKind::MySql {
+            if let Some(mysql) = $pool.mysql() {
+                return $fn_name(mysql, $sql, $binds).await;
+            }
+        }
+        #[cfg(feature = "postgres")]
+        if $pool.kind == DatabaseKind::Postgres {
+            if let Some(pg) = $pool.pg() {
+                return $fn_name(pg, $sql, $binds).await;
+            }
+        }
+        #[cfg(feature = "sqlite")]
+        if $pool.kind == DatabaseKind::Sqlite {
+            if let Some(sqlite) = $pool.sqlite() {
+                return $fn_name(sqlite, $sql, $binds).await;
+            }
+        }
+    }};
+}
+
+fn count_raw_placeholders(raw_sql: &str) -> usize {
+    let bytes = raw_sql.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    let mut count = 0;
+    while i < len {
+        match bytes[i] {
+            b'\'' => {
+                i += 1;
+                while i < len {
+                    if bytes[i] == b'\'' {
+                        if i + 1 < len && bytes[i + 1] == b'\'' {
+                            i += 2;
+                            continue;
+                        }
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'"' => {
+                i += 1;
+                while i < len && bytes[i] != b'"' {
+                    i += 1;
+                }
+                if i < len {
+                    i += 1;
+                }
+            }
+            b'[' => {
+                i += 1;
+                while i < len && bytes[i] != b']' {
+                    i += 1;
+                }
+                if i < len {
+                    i += 1;
+                }
+            }
+            b'-' if i + 1 < len && bytes[i + 1] == b'-' => {
+                i += 2;
+                while i < len && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if i + 1 < len && bytes[i + 1] == b'*' => {
+                i += 2;
+                while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(len);
+            }
+            b'?' => {
+                count += 1;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    count
+}
+
+fn validate_placeholder_binds(raw_sql: &str, binds: &[NativeBind<'_>]) -> Result<(), sqlx::Error> {
+    let expected = count_raw_placeholders(raw_sql);
+    if expected != binds.len() {
+        return Err(sqlx::Error::Protocol(format!(
+            "Jumlah placeholder '?' ({expected}) tidak cocok dengan jumlah bind ({}) pada SQL: {raw_sql}",
+            binds.len()
+        )));
+    }
+    Ok(())
 }
 
 /// Mengganti placeholder `?` menjadi `@P1, @P2, ...` (MSSQL) atau `$1, $2, ...` (Postgres)
@@ -296,72 +404,33 @@ impl<'a> RawQueryBuilder<'a> {
             };
         }
 
-        #[cfg(feature = "mysql")]
-        if self.pool.kind == DatabaseKind::MySql {
-            if let Some(mysql) = self.pool.mysql() {
-                let mut args = sqlx::mysql::MySqlArguments::default();
-                for b in &self.binds {
-                    crate::native::bind_mysql(&mut args, b);
-                }
-                let maybe_row = sqlx::query_with(&compiled, args)
-                    .fetch_optional(mysql)
-                    .await?;
-                return Ok(match maybe_row {
-                    Some(row) => row.try_get::<Option<Vec<u8>>, usize>(0)?,
-                    None => None,
-                });
-            }
-        }
+        dispatch_native_sql!(
+            self.pool,
+            fetch_optional_bytes_native,
+            &compiled,
+            &self.binds
+        );
 
-        #[cfg(feature = "postgres")]
-        if self.pool.kind == DatabaseKind::Postgres {
-            if let Some(pg) = self.pool.pg() {
-                let mut args = sqlx::postgres::PgArguments::default();
-                for b in &self.binds {
-                    crate::native::bind_pg(&mut args, b);
-                }
-                let maybe_row = sqlx::query_with(&compiled, args)
-                    .fetch_optional(pg)
-                    .await?;
-                return Ok(match maybe_row {
-                    Some(row) => row.try_get::<Option<Vec<u8>>, usize>(0)?,
-                    None => None,
-                });
+        #[cfg(feature = "any-fallback")]
+        {
+            let mut args = sqlx::any::AnyArguments::default();
+            for b in &self.binds {
+                bind_any(&mut args, b);
             }
+            let maybe_row = sqlx::query_with(&compiled, args)
+                .fetch_optional(&self.pool.pool)
+                .await?;
+            let Some(row) = maybe_row else {
+                return Ok(None);
+            };
+            row.try_get::<Option<Vec<u8>>, usize>(0)
         }
-
-        #[cfg(feature = "sqlite")]
-        if self.pool.kind == DatabaseKind::Sqlite {
-            if let Some(sqlite) = self.pool.sqlite() {
-                let mut args = sqlx::sqlite::SqliteArguments::default();
-                for b in &self.binds {
-                    crate::native::bind_sqlite(&mut args, b);
-                }
-                let maybe_row = sqlx::query_with(&compiled, args)
-                    .fetch_optional(sqlite)
-                    .await?;
-                return Ok(match maybe_row {
-                    Some(row) => row.try_get::<Option<Vec<u8>>, usize>(0)?,
-                    None => None,
-                });
-            }
-        }
-
-        let mut args = sqlx::any::AnyArguments::default();
-        for b in &self.binds {
-            bind_any(&mut args, b);
-        }
-        let maybe_row = sqlx::query_with(&compiled, args)
-            .fetch_optional(&self.pool.pool)
-            .await?;
-        let Some(row) = maybe_row else {
-            return Ok(None);
-        };
-        row.try_get::<Option<Vec<u8>>, usize>(0)
+        #[cfg(not(feature = "any-fallback"))]
+        Err(DatabasePool::no_native_pool_err(self.pool.kind))
     }
 }
 
-async fn execute_raw_rows(
+pub(crate) async fn execute_raw_rows(
     pool: &DatabasePool,
     compiled_sql: &str,
     binds: &[NativeBind<'_>],
@@ -396,73 +465,28 @@ async fn execute_raw_rows(
         return Ok(out);
     }
 
-    #[cfg(feature = "mysql")]
-    if pool.kind == DatabaseKind::MySql {
-        if let Some(mysql) = pool.mysql() {
-            let mut args = sqlx::mysql::MySqlArguments::default();
-            for b in binds {
-                crate::native::bind_mysql(&mut args, b);
-            }
-            let rows = sqlx::query_with(compiled_sql, args)
-                .fetch_all(mysql)
-                .await?;
-            let mut out = Vec::with_capacity(rows.len());
-            for r in &rows {
-                out.push(Row(crate::row_decoder::try_mysql_row_to_json(r)?));
-            }
-            return Ok(out);
-        }
-    }
+    dispatch_native_sql!(pool, fetch_all_native_rows, compiled_sql, binds);
 
-    #[cfg(feature = "postgres")]
-    if pool.kind == DatabaseKind::Postgres {
-        if let Some(pg) = pool.pg() {
-            let mut args = sqlx::postgres::PgArguments::default();
-            for b in binds {
-                crate::native::bind_pg(&mut args, b);
-            }
-            let rows = sqlx::query_with(compiled_sql, args).fetch_all(pg).await?;
-            let mut out = Vec::with_capacity(rows.len());
-            for r in &rows {
-                out.push(Row(crate::row_decoder::try_pg_row_to_json(r)?));
-            }
-            return Ok(out);
+    #[cfg(feature = "any-fallback")]
+    {
+        let mut args = sqlx::any::AnyArguments::default();
+        for b in binds {
+            bind_any(&mut args, b);
         }
-    }
-
-    #[cfg(feature = "sqlite")]
-    if pool.kind == DatabaseKind::Sqlite {
-        if let Some(sqlite) = pool.sqlite() {
-            let mut args = sqlx::sqlite::SqliteArguments::default();
-            for b in binds {
-                crate::native::bind_sqlite(&mut args, b);
-            }
-            let rows = sqlx::query_with(compiled_sql, args)
-                .fetch_all(sqlite)
-                .await?;
-            let mut out = Vec::with_capacity(rows.len());
-            for r in &rows {
-                out.push(Row(crate::row_decoder::try_sqlite_row_to_json(r)?));
-            }
-            return Ok(out);
+        let rows = sqlx::query_with(compiled_sql, args)
+            .fetch_all(&pool.pool)
+            .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in &rows {
+            out.push(Row(try_any_row_to_json(r)?));
         }
+        Ok(out)
     }
-
-    let mut args = sqlx::any::AnyArguments::default();
-    for b in binds {
-        bind_any(&mut args, b);
-    }
-    let rows = sqlx::query_with(compiled_sql, args)
-        .fetch_all(&pool.pool)
-        .await?;
-    let mut out = Vec::with_capacity(rows.len());
-    for r in &rows {
-        out.push(Row(try_any_row_to_json(r)?));
-    }
-    Ok(out)
+    #[cfg(not(feature = "any-fallback"))]
+    Err(DatabasePool::no_native_pool_err(pool.kind))
 }
 
-async fn execute_raw_mutation(
+pub(crate) async fn execute_raw_mutation(
     pool: &DatabasePool,
     compiled_sql: &str,
     binds: &[NativeBind<'_>],
@@ -489,52 +513,21 @@ async fn execute_raw_mutation(
         return Ok(res.total());
     }
 
-    #[cfg(feature = "mysql")]
-    if pool.kind == DatabaseKind::MySql {
-        if let Some(mysql) = pool.mysql() {
-            let mut args = sqlx::mysql::MySqlArguments::default();
-            for b in binds {
-                crate::native::bind_mysql(&mut args, b);
-            }
-            let res = sqlx::query_with(compiled_sql, args).execute(mysql).await?;
-            return Ok(res.rows_affected());
-        }
-    }
+    dispatch_native_sql!(pool, execute_native_mutation, compiled_sql, binds);
 
-    #[cfg(feature = "postgres")]
-    if pool.kind == DatabaseKind::Postgres {
-        if let Some(pg) = pool.pg() {
-            let mut args = sqlx::postgres::PgArguments::default();
-            for b in binds {
-                crate::native::bind_pg(&mut args, b);
-            }
-            let res = sqlx::query_with(compiled_sql, args).execute(pg).await?;
-            return Ok(res.rows_affected());
+    #[cfg(feature = "any-fallback")]
+    {
+        let mut args = sqlx::any::AnyArguments::default();
+        for b in binds {
+            bind_any(&mut args, b);
         }
+        let res = sqlx::query_with(compiled_sql, args)
+            .execute(&pool.pool)
+            .await?;
+        Ok(res.rows_affected())
     }
-
-    #[cfg(feature = "sqlite")]
-    if pool.kind == DatabaseKind::Sqlite {
-        if let Some(sqlite) = pool.sqlite() {
-            let mut args = sqlx::sqlite::SqliteArguments::default();
-            for b in binds {
-                crate::native::bind_sqlite(&mut args, b);
-            }
-            let res = sqlx::query_with(compiled_sql, args)
-                .execute(sqlite)
-                .await?;
-            return Ok(res.rows_affected());
-        }
-    }
-
-    let mut args = sqlx::any::AnyArguments::default();
-    for b in binds {
-        bind_any(&mut args, b);
-    }
-    let res = sqlx::query_with(compiled_sql, args)
-        .execute(&pool.pool)
-        .await?;
-    Ok(res.rows_affected())
+    #[cfg(not(feature = "any-fallback"))]
+    Err(DatabasePool::no_native_pool_err(pool.kind))
 }
 
 /// Facade `DB` bergaya Laravel untuk akses database dan transaksi cepat tanpa repot.
@@ -562,8 +555,14 @@ impl DB {
         sql: &'static str,
         binds: impl IntoRawBinds<'a>,
     ) -> Result<u64, sqlx::Error> {
-        let compiled = compile_raw_placeholders(sql, pool.kind);
         let bound = binds.into_raw_binds();
+        if count_raw_placeholders(sql) > 0 || !bound.is_empty() {
+            // Hanya validasi bila memakai placeholder `?` gaya Pakem (bukan `$1`/`@P1` langsung).
+            if !sql.contains("$1") && !sql.contains("@P1") {
+                validate_placeholder_binds(sql, &bound)?;
+            }
+        }
+        let compiled = compile_raw_placeholders(sql, pool.kind);
         execute_raw_mutation(pool, &compiled, &bound).await
     }
 
@@ -593,8 +592,7 @@ impl DB {
                 if bound.is_empty() {
                     format!("EXEC {quoted_proc}")
                 } else {
-                    let params: Vec<String> =
-                        (1..=bound.len()).map(|i| format!("@P{i}")).collect();
+                    let params: Vec<String> = (1..=bound.len()).map(|i| format!("@P{i}")).collect();
                     format!("EXEC {quoted_proc} {}", params.join(", "))
                 }
             }

@@ -95,7 +95,10 @@ impl Row {
                     Ok(i)
                 } else if let Some(u) = n.as_u64() {
                     i64::try_from(u).map_err(|_| {
-                        sqlx::Error::Protocol(format!("kolom `{}` terlalu besar untuk i64: {}", k, u))
+                        sqlx::Error::Protocol(format!(
+                            "kolom `{}` terlalu besar untuk i64: {}",
+                            k, u
+                        ))
                     })
                 } else {
                     Err(sqlx::Error::Protocol(format!(
@@ -118,12 +121,55 @@ impl Row {
         }
     }
 
+    /// Ambil kolom wajib bertipe `u64` (menolak angka negatif atau teks non-numerik).
+    pub fn uint(&self, k: &str) -> Result<u64, sqlx::Error> {
+        let val = self.col(k)?;
+        match val {
+            serde_json::Value::Number(n) => {
+                if let Some(u) = n.as_u64() {
+                    Ok(u)
+                } else if let Some(i) = n.as_i64() {
+                    u64::try_from(i).map_err(|_| {
+                        sqlx::Error::Protocol(format!(
+                            "kolom `{}` bernilai negatif ({}), tidak dapat dibaca sebagai u64",
+                            k, i
+                        ))
+                    })
+                } else {
+                    Err(sqlx::Error::Protocol(format!(
+                        "kolom `{}` bernilai desimal ({}), bukan bilangan bulat tak bertanda",
+                        k, n
+                    )))
+                }
+            }
+            serde_json::Value::String(s) => s.trim().parse::<u64>().map_err(|_| {
+                sqlx::Error::Protocol(format!(
+                    "kolom `{}` berisi teks '{}', tidak dapat dikonversi ke u64",
+                    k, s
+                ))
+            }),
+            other => Err(sqlx::Error::Protocol(format!(
+                "kolom `{}` diharapkan bertipe Unsigned Integer, tetapi bertipe {}",
+                k,
+                json_type_name(other)
+            ))),
+        }
+    }
+
+    /// Ambil kolom opsional bertipe `u64`.
+    pub fn opt_uint(&self, k: &str) -> Option<u64> {
+        self.uint(k).ok()
+    }
+
     /// Ambil kolom wajib bertipe bilangan pecahan (`Number` atau `String` berisi angka).
     pub fn float(&self, k: &str) -> Result<f64, sqlx::Error> {
         let val = self.col(k)?;
         match val {
             serde_json::Value::Number(n) => n.as_f64().ok_or_else(|| {
-                sqlx::Error::Protocol(format!("kolom `{}` tidak dapat dikonversi ke f64: {}", k, n))
+                sqlx::Error::Protocol(format!(
+                    "kolom `{}` tidak dapat dikonversi ke f64: {}",
+                    k, n
+                ))
             }),
             serde_json::Value::String(s) => s.trim().parse::<f64>().map_err(|_| {
                 sqlx::Error::Protocol(format!(
@@ -359,8 +405,16 @@ pub(crate) fn encode_base64(input: &[u8]) -> String {
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = chunk[0] as usize;
-        let b1 = if chunk.len() > 1 { chunk[1] as usize } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as usize } else { 0 };
+        let b1 = if chunk.len() > 1 {
+            chunk[1] as usize
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            chunk[2] as usize
+        } else {
+            0
+        };
         out.push(TABLE[b0 >> 2] as char);
         out.push(TABLE[((b0 & 0x03) << 4) | (b1 >> 4)] as char);
         if chunk.len() > 1 {
@@ -378,10 +432,7 @@ pub(crate) fn encode_base64(input: &[u8]) -> String {
 }
 
 fn decode_base64(input: &str) -> Option<Vec<u8>> {
-    let bytes: Vec<u8> = input
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
+    let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if bytes.len() % 4 != 0 {
         return None;
     }

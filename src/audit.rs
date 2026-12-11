@@ -34,9 +34,12 @@ impl Audit {
     ) -> Result<Vec<AuditLog>, sqlx::Error> {
         let is_pg = pool.kind == DatabaseKind::Postgres;
         let created_col = if is_pg {
-            "to_char(created_at, 'YYYY-MM-DD HH24:MI:SS') as created_at"
+            "to_char(created_at, 'YYYY-MM-DD HH24:MI:SS') as created_at".to_string()
         } else {
-            "CAST(created_at AS TEXT) as created_at"
+            format!(
+                "CAST(created_at AS {}) as created_at",
+                crate::expr::SqlType::Text.to_sql(pool.kind)
+            )
         };
 
         let sql = format!(
@@ -48,20 +51,28 @@ impl Audit {
         );
 
         let sql = pool.prepare_sql(&sql);
-        sqlx::query_as::<_, AuditLog>(&sql)
-            .bind(auditable_type)
-            .bind(auditable_id)
-            .fetch_all(&pool.pool)
-            .await
+        let rows = crate::facade::execute_raw_rows(
+            pool,
+            &sql,
+            &[
+                crate::native::NativeBind::Str(auditable_type),
+                crate::native::NativeBind::I64(auditable_id),
+            ],
+        )
+        .await?;
+        rows.into_iter().map(|r| r.cast::<AuditLog>()).collect()
     }
 
     /// Ambil daftar log mutasi audit terbaru secara global (berguna untuk Admin / Dashboard)
     pub async fn latest(pool: &DatabasePool, limit: i64) -> Result<Vec<AuditLog>, sqlx::Error> {
         let is_pg = pool.kind == DatabaseKind::Postgres;
         let created_col = if is_pg {
-            "to_char(created_at, 'YYYY-MM-DD HH24:MI:SS') as created_at"
+            "to_char(created_at, 'YYYY-MM-DD HH24:MI:SS') as created_at".to_string()
         } else {
-            "CAST(created_at AS TEXT) as created_at"
+            format!(
+                "CAST(created_at AS {}) as created_at",
+                crate::expr::SqlType::Text.to_sql(pool.kind)
+            )
         };
 
         let sql = format!(
@@ -73,10 +84,10 @@ impl Audit {
         );
 
         let sql = pool.prepare_sql(&sql);
-        sqlx::query_as::<_, AuditLog>(&sql)
-            .bind(limit)
-            .fetch_all(&pool.pool)
-            .await
+        let rows =
+            crate::facade::execute_raw_rows(pool, &sql, &[crate::native::NativeBind::I64(limit)])
+                .await?;
+        rows.into_iter().map(|r| r.cast::<AuditLog>()).collect()
     }
 
     /// Buat tabel `audit_logs` secara otomatis jika belum ada di database
@@ -135,7 +146,7 @@ impl Audit {
             }
         };
 
-        sqlx::query(sql).execute(&pool.pool).await?;
+        pool.execute_raw(sql).await?;
         Ok(())
     }
 }
@@ -223,6 +234,31 @@ impl<'a> AuditRecordBuilder<'a> {
         // Pastikan tabel sudah ada
         Audit::ensure_table(self.pool).await?;
 
+        let binds = [
+            crate::native::NativeBind::Str(&self.auditable_type),
+            crate::native::NativeBind::I64(self.auditable_id),
+            crate::native::NativeBind::Str(&self.action),
+            self.user_id
+                .map(crate::native::NativeBind::I64)
+                .unwrap_or(crate::native::NativeBind::Null),
+            self.old_values
+                .as_deref()
+                .map(crate::native::NativeBind::Str)
+                .unwrap_or(crate::native::NativeBind::Null),
+            self.new_values
+                .as_deref()
+                .map(crate::native::NativeBind::Str)
+                .unwrap_or(crate::native::NativeBind::Null),
+            self.ip_address
+                .as_deref()
+                .map(crate::native::NativeBind::Str)
+                .unwrap_or(crate::native::NativeBind::Null),
+            self.user_agent
+                .as_deref()
+                .map(crate::native::NativeBind::Str)
+                .unwrap_or(crate::native::NativeBind::Null),
+        ];
+
         let supports_returning = matches!(
             self.pool.kind,
             DatabaseKind::Postgres | DatabaseKind::Sqlite
@@ -231,43 +267,22 @@ impl<'a> AuditRecordBuilder<'a> {
             let sql = "INSERT INTO audit_logs (auditable_type, auditable_id, action, user_id, old_values, new_values, ip_address, user_agent) \
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id";
             let sql = self.pool.prepare_sql(sql);
-            let row: (i64,) = sqlx::query_as(&sql)
-                .bind(&self.auditable_type)
-                .bind(self.auditable_id)
-                .bind(&self.action)
-                .bind(self.user_id)
-                .bind(&self.old_values)
-                .bind(&self.new_values)
-                .bind(&self.ip_address)
-                .bind(&self.user_agent)
-                .fetch_one(&self.pool.pool)
-                .await?;
-            Ok(row.0)
+            let rows = crate::facade::execute_raw_rows(self.pool, &sql, &binds).await?;
+            let first = rows.first().ok_or(sqlx::Error::RowNotFound)?;
+            first.int("id")
         } else {
             let sql = "INSERT INTO audit_logs (auditable_type, auditable_id, action, user_id, old_values, new_values, ip_address, user_agent) \
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
             let sql = self.pool.prepare_sql(sql);
-            let mut conn = self.pool.pool.acquire().await?;
-            let res = sqlx::query(&sql)
-                .bind(&self.auditable_type)
-                .bind(self.auditable_id)
-                .bind(&self.action)
-                .bind(self.user_id)
-                .bind(&self.old_values)
-                .bind(&self.new_values)
-                .bind(&self.ip_address)
-                .bind(&self.user_agent)
-                .execute(&mut *conn)
-                .await?;
-
-            if let Some(inserted_id) = res.last_insert_id() {
-                Ok(inserted_id)
-            } else {
-                let row: (i64,) = sqlx::query_as("SELECT CAST(LAST_INSERT_ID() AS SIGNED)")
-                    .fetch_one(&mut *conn)
-                    .await?;
-                Ok(row.0)
-            }
+            let _ = crate::facade::execute_raw_mutation(self.pool, &sql, &binds).await?;
+            let rows = crate::facade::execute_raw_rows(
+                self.pool,
+                "SELECT CAST(LAST_INSERT_ID() AS SIGNED) AS id",
+                &[],
+            )
+            .await?;
+            let first = rows.first().ok_or(sqlx::Error::RowNotFound)?;
+            first.int("id")
         }
     }
 }

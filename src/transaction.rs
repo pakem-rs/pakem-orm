@@ -1,24 +1,89 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use tokio::sync::Mutex;
-use sqlx::{Any, Column, Row as _, Transaction as SqlxTransaction};
+#[cfg(feature = "any-fallback")]
+use crate::cond::values_to_any_args;
 use crate::cond::{
-    build_joins_checked, compile_conditions_with_base, escape_like, parse_table_ref,
-    values_to_any_args, Compiled, Cond, Ident, JoinKind, JoinOn, JoinOnKind, JoinSpec, Joiner,
-    OnRhs, Op, Value,
+    Compiled, Cond, Ident, JoinKind, JoinOn, JoinOnKind, JoinSpec, Joiner, NativeValueBind, OnRhs,
+    Op, Value, build_joins_checked, compile_conditions_with_base, escape_like, parse_table_ref,
+    try_values_to_native_args,
 };
 use crate::connection::{DatabaseKind, DatabasePool};
 use crate::expr::Expr;
+use crate::native::{NativeBackend, NativeQueryResultRows};
 use crate::row::Row;
+use sqlx::Transaction as SqlxTransaction;
+#[cfg(feature = "any-fallback")]
+use sqlx::{Any, Column, Row as _};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::sync::Mutex;
 
 /// Jenis koneksi aktif di dalam transaksi.
+#[allow(clippy::large_enum_variant)]
 pub enum TxInner {
+    #[cfg(feature = "sqlite")]
+    Sqlite(Option<SqlxTransaction<'static, sqlx::Sqlite>>),
+    #[cfg(feature = "postgres")]
+    Postgres(Option<SqlxTransaction<'static, sqlx::Postgres>>),
+    #[cfg(feature = "mysql")]
+    MySql(Option<SqlxTransaction<'static, sqlx::MySql>>),
+    #[cfg(feature = "any-fallback")]
     Sqlx(Option<SqlxTransaction<'static, Any>>),
     #[cfg(feature = "mssql")]
     Mssql(Option<bb8::PooledConnection<'static, bb8_tiberius::ConnectionManager>>),
 }
 
+async fn tx_fetch_rows_native<DB>(
+    tx: &mut SqlxTransaction<'static, DB>,
+    sql: &str,
+    binds: &[Value],
+) -> Result<Vec<Row>, sqlx::Error>
+where
+    DB: NativeBackend + NativeValueBind,
+    for<'c> &'c mut <DB as sqlx::Database>::Connection: sqlx::Executor<'c, Database = DB>,
+    for<'q> DB::Arguments<'q>: Default + sqlx::IntoArguments<'q, DB>,
+{
+    let args = try_values_to_native_args::<DB>(binds)?;
+    let rows = sqlx::query_with(sql, args).fetch_all(&mut **tx).await?;
+    rows.iter()
+        .map(|r| DB::decode_row_json(r).map(Row))
+        .collect()
+}
+
+async fn tx_execute_values_native<DB>(
+    tx: &mut SqlxTransaction<'static, DB>,
+    sql: &str,
+    binds: &[Value],
+) -> Result<u64, sqlx::Error>
+where
+    DB: NativeValueBind,
+    for<'c> &'c mut <DB as sqlx::Database>::Connection: sqlx::Executor<'c, Database = DB>,
+    for<'q> DB::Arguments<'q>: Default + sqlx::IntoArguments<'q, DB>,
+    <DB as sqlx::Database>::QueryResult: NativeQueryResultRows,
+{
+    let args = try_values_to_native_args::<DB>(binds)?;
+    let res = sqlx::query_with(sql, args).execute(&mut **tx).await?;
+    Ok(res.rows_affected_u64())
+}
+
+async fn tx_fetch_count_native<DB>(
+    tx: &mut SqlxTransaction<'static, DB>,
+    sql: &str,
+    binds: &[Value],
+) -> Result<i64, sqlx::Error>
+where
+    DB: NativeValueBind,
+    for<'c> &'c mut <DB as sqlx::Database>::Connection: sqlx::Executor<'c, Database = DB>,
+    for<'q> DB::Arguments<'q>: Default + sqlx::IntoArguments<'q, DB>,
+    for<'r> i64: sqlx::Decode<'r, DB> + sqlx::Type<DB>,
+    usize: sqlx::ColumnIndex<DB::Row>,
+{
+    let args = try_values_to_native_args::<DB>(binds)?;
+    sqlx::query_scalar_with(sql, args)
+        .fetch_one(&mut **tx)
+        .await
+}
+
 /// Helper untuk mengonversi AnyRow ke serde_json::Value secara transparan tanpa generic `<>`.
+#[cfg(feature = "any-fallback")]
 pub fn any_row_to_json(row: &sqlx::any::AnyRow) -> serde_json::Value {
     let mut map = serde_json::Map::new();
     for col in row.columns() {
@@ -29,6 +94,7 @@ pub fn any_row_to_json(row: &sqlx::any::AnyRow) -> serde_json::Value {
     serde_json::Value::Object(map)
 }
 
+#[cfg(feature = "any-fallback")]
 fn any_col_to_json(row: &sqlx::any::AnyRow, name: &str) -> serde_json::Value {
     if let Ok(v) = row.try_get::<i64, _>(name) {
         serde_json::Value::Number(v.into())
@@ -46,6 +112,7 @@ fn any_col_to_json(row: &sqlx::any::AnyRow, name: &str) -> serde_json::Value {
 }
 
 /// Konversi `AnyRow` ke `serde_json::Value` dengan deteksi kolom ganda (error jika ada nama kolom duplikat).
+#[cfg(feature = "any-fallback")]
 pub fn try_any_row_to_json(row: &sqlx::any::AnyRow) -> Result<serde_json::Value, sqlx::Error> {
     let mut map = serde_json::Map::new();
     for col in row.columns() {
@@ -86,7 +153,8 @@ pub struct Transaction {
 }
 
 impl Transaction {
-    /// Membuat instance transaksi baru dari sqlx transaction.
+    /// Membuat instance transaksi baru dari sqlx::Any transaction.
+    #[cfg(feature = "any-fallback")]
     pub fn from_sqlx(kind: DatabaseKind, tx: SqlxTransaction<'static, Any>) -> Self {
         Self {
             kind,
@@ -95,9 +163,41 @@ impl Transaction {
         }
     }
 
+    /// Membuat instance transaksi baru dari `Sqlite` transaction native.
+    #[cfg(feature = "sqlite")]
+    pub fn from_sqlite(tx: SqlxTransaction<'static, sqlx::Sqlite>) -> Self {
+        Self {
+            kind: DatabaseKind::Sqlite,
+            inner: Arc::new(Mutex::new(TxInner::Sqlite(Some(tx)))),
+            committed: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Membuat instance transaksi baru dari `Postgres` transaction native.
+    #[cfg(feature = "postgres")]
+    pub fn from_pg(tx: SqlxTransaction<'static, sqlx::Postgres>) -> Self {
+        Self {
+            kind: DatabaseKind::Postgres,
+            inner: Arc::new(Mutex::new(TxInner::Postgres(Some(tx)))),
+            committed: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Membuat instance transaksi baru dari `MySql` transaction native.
+    #[cfg(feature = "mysql")]
+    pub fn from_mysql(tx: SqlxTransaction<'static, sqlx::MySql>) -> Self {
+        Self {
+            kind: DatabaseKind::MySql,
+            inner: Arc::new(Mutex::new(TxInner::MySql(Some(tx)))),
+            committed: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
     /// Membuat instance transaksi baru dari koneksi MSSQL Tiberius.
     #[cfg(feature = "mssql")]
-    pub fn from_mssql(conn: bb8::PooledConnection<'static, bb8_tiberius::ConnectionManager>) -> Self {
+    pub fn from_mssql(
+        conn: bb8::PooledConnection<'static, bb8_tiberius::ConnectionManager>,
+    ) -> Self {
         Self {
             kind: DatabaseKind::Mssql,
             inner: Arc::new(Mutex::new(TxInner::Mssql(Some(conn)))),
@@ -153,6 +253,28 @@ impl Transaction {
 
         let mut lock = self.inner.lock().await;
         match &mut *lock {
+            #[cfg(feature = "sqlite")]
+            TxInner::Sqlite(opt) => {
+                if let Some(tx) = opt.take() {
+                    tx.commit().await?;
+                }
+                Ok(())
+            }
+            #[cfg(feature = "postgres")]
+            TxInner::Postgres(opt) => {
+                if let Some(tx) = opt.take() {
+                    tx.commit().await?;
+                }
+                Ok(())
+            }
+            #[cfg(feature = "mysql")]
+            TxInner::MySql(opt) => {
+                if let Some(tx) = opt.take() {
+                    tx.commit().await?;
+                }
+                Ok(())
+            }
+            #[cfg(feature = "any-fallback")]
             TxInner::Sqlx(opt) => {
                 if let Some(tx) = opt.take() {
                     tx.commit().await?;
@@ -163,7 +285,9 @@ impl Transaction {
             TxInner::Mssql(opt) => {
                 if let Some(conn) = opt.as_mut() {
                     conn.simple_query("COMMIT TRANSACTION").await.map_err(|e| {
-                        sqlx::Error::Configuration(format!("Gagal commit transaksi MSSQL: {}", e).into())
+                        sqlx::Error::Configuration(
+                            format!("Gagal commit transaksi MSSQL: {}", e).into(),
+                        )
                     })?;
                 }
                 Ok(())
@@ -179,6 +303,28 @@ impl Transaction {
 
         let mut lock = self.inner.lock().await;
         match &mut *lock {
+            #[cfg(feature = "sqlite")]
+            TxInner::Sqlite(opt) => {
+                if let Some(tx) = opt.take() {
+                    tx.rollback().await?;
+                }
+                Ok(())
+            }
+            #[cfg(feature = "postgres")]
+            TxInner::Postgres(opt) => {
+                if let Some(tx) = opt.take() {
+                    tx.rollback().await?;
+                }
+                Ok(())
+            }
+            #[cfg(feature = "mysql")]
+            TxInner::MySql(opt) => {
+                if let Some(tx) = opt.take() {
+                    tx.rollback().await?;
+                }
+                Ok(())
+            }
+            #[cfg(feature = "any-fallback")]
             TxInner::Sqlx(opt) => {
                 if let Some(tx) = opt.take() {
                     tx.rollback().await?;
@@ -221,6 +367,31 @@ impl Transaction {
     pub async fn execute_raw(&self, sql: &str) -> Result<u64, sqlx::Error> {
         let mut lock = self.inner.lock().await;
         match &mut *lock {
+            #[cfg(feature = "sqlite")]
+            TxInner::Sqlite(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                let res = sqlx::query(sql).execute(&mut **tx).await?;
+                Ok(res.rows_affected())
+            }
+            #[cfg(feature = "postgres")]
+            TxInner::Postgres(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                let res = sqlx::query(sql).execute(&mut **tx).await?;
+                Ok(res.rows_affected())
+            }
+            #[cfg(feature = "mysql")]
+            TxInner::MySql(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                let res = sqlx::query(sql).execute(&mut **tx).await?;
+                Ok(res.rows_affected())
+            }
+            #[cfg(feature = "any-fallback")]
             TxInner::Sqlx(opt) => {
                 if let Some(tx) = opt.as_mut() {
                     let res = sqlx::query(sql).execute(&mut **tx).await?;
@@ -277,6 +448,25 @@ impl Drop for Transaction {
             tokio::spawn(async move {
                 let mut lock = inner.lock().await;
                 match &mut *lock {
+                    #[cfg(feature = "sqlite")]
+                    TxInner::Sqlite(opt) => {
+                        if let Some(tx) = opt.take() {
+                            let _ = tx.rollback().await;
+                        }
+                    }
+                    #[cfg(feature = "postgres")]
+                    TxInner::Postgres(opt) => {
+                        if let Some(tx) = opt.take() {
+                            let _ = tx.rollback().await;
+                        }
+                    }
+                    #[cfg(feature = "mysql")]
+                    TxInner::MySql(opt) => {
+                        if let Some(tx) = opt.take() {
+                            let _ = tx.rollback().await;
+                        }
+                    }
+                    #[cfg(feature = "any-fallback")]
                     TxInner::Sqlx(opt) => {
                         if let Some(tx) = opt.take() {
                             let _ = tx.rollback().await;
@@ -316,7 +506,8 @@ pub struct TableQueryBuilder {
 
 impl TableQueryBuilder {
     pub fn new(tx: Transaction, table: &'static str) -> Self {
-        let (table_name, table_key, base_alias, mut validation_error) = match parse_table_ref(table) {
+        let (table_name, table_key, base_alias, mut validation_error) = match parse_table_ref(table)
+        {
             Ok(tref) => {
                 let err = tref.validate_for_dialect(tx.kind()).err();
                 (
@@ -602,11 +793,7 @@ impl TableQueryBuilder {
     }
 
     /// Escape hatch statis untuk kondisi JOIN kompleks (`&'static str` mencegah `format!`).
-    pub fn on_raw(
-        mut self,
-        sql: &'static str,
-        binds: impl IntoIterator<Item = Value>,
-    ) -> Self {
+    pub fn on_raw(mut self, sql: &'static str, binds: impl IntoIterator<Item = Value>) -> Self {
         let Some(last) = self.joins.last_mut() else {
             self.record_error("on_raw() dipanggil sebelum ada join()".to_string());
             return self;
@@ -686,12 +873,7 @@ impl TableQueryBuilder {
     }
 
     /// Tambahkan kondisi WHERE berbasis `Expr` (`where_expr(trim("p.kode"), "=", val("A"))`).
-    pub fn where_expr(
-        self,
-        left: impl Into<Expr>,
-        operator: &str,
-        right: impl Into<Expr>,
-    ) -> Self {
+    pub fn where_expr(self, left: impl Into<Expr>, operator: &str, right: impl Into<Expr>) -> Self {
         self.push_where_expr(Joiner::And, left, operator, right)
     }
 
@@ -821,8 +1003,10 @@ impl TableQueryBuilder {
     fn push_cmp<V: ToString>(mut self, joiner: Joiner, column: &str, op: Op, value: V) -> Self {
         match Ident::parse(column, &[]) {
             Ok(ident) => {
-                self.conds
-                    .push((joiner, Cond::Cmp(ident, op, string_to_value(value.to_string()))));
+                self.conds.push((
+                    joiner,
+                    Cond::Cmp(ident, op, string_to_value(value.to_string())),
+                ));
             }
             Err(e) => self.record_error(e),
         }
@@ -927,7 +1111,9 @@ impl TableQueryBuilder {
         let mut group = Vec::with_capacity(columns.len());
         for col in columns {
             match Ident::parse(col, &[]) {
-                Ok(ident) => group.push((Joiner::Or, Cond::LikeEscaped(ident, false, pattern.clone()))),
+                Ok(ident) => {
+                    group.push((Joiner::Or, Cond::LikeEscaped(ident, false, pattern.clone())))
+                }
                 Err(e) => {
                     self.record_error(e);
                     return self;
@@ -960,11 +1146,7 @@ impl TableQueryBuilder {
     where
         F: FnOnce(Self) -> Self,
     {
-        if condition {
-            callback(self)
-        } else {
-            self
-        }
+        if condition { callback(self) } else { self }
     }
 
     /// Terapkan filter kondisional jika `opt` adalah `Some(v)`.
@@ -1119,9 +1301,33 @@ impl TableQueryBuilder {
 
     /// Ambil semua baris data sebagai `Vec<Row>`.
     pub async fn get(&self) -> Result<Vec<Row>, sqlx::Error> {
-        let compiled = self.compile_select_checked().map_err(sqlx::Error::Protocol)?;
+        let compiled = self
+            .compile_select_checked()
+            .map_err(sqlx::Error::Protocol)?;
         let mut lock = self.tx.inner.lock().await;
         match &mut *lock {
+            #[cfg(feature = "sqlite")]
+            TxInner::Sqlite(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_fetch_rows_native(tx, &compiled.sql, &compiled.binds).await
+            }
+            #[cfg(feature = "postgres")]
+            TxInner::Postgres(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_fetch_rows_native(tx, &compiled.sql, &compiled.binds).await
+            }
+            #[cfg(feature = "mysql")]
+            TxInner::MySql(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_fetch_rows_native(tx, &compiled.sql, &compiled.binds).await
+            }
+            #[cfg(feature = "any-fallback")]
             TxInner::Sqlx(opt) => {
                 if let Some(tx) = opt.as_mut() {
                     let rows = sqlx::query_with(&compiled.sql, values_to_any_args(&compiled.binds))
@@ -1276,8 +1482,9 @@ impl TableQueryBuilder {
         let joins_clause = if self.joins.is_empty() {
             String::new()
         } else {
-            let compiled_joins = build_joins_checked(&self.joins, &self.alias_map(), self.tx.kind())
-                .map_err(sqlx::Error::Protocol)?;
+            let compiled_joins =
+                build_joins_checked(&self.joins, &self.alias_map(), self.tx.kind())
+                    .map_err(sqlx::Error::Protocol)?;
             binds.extend(compiled_joins.binds);
             format!(" {}", compiled_joins.sql)
         };
@@ -1298,6 +1505,28 @@ impl TableQueryBuilder {
         let sql = self.tx.prepare_sql(&raw_sql);
         let mut lock = self.tx.inner.lock().await;
         match &mut *lock {
+            #[cfg(feature = "sqlite")]
+            TxInner::Sqlite(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_fetch_count_native(tx, &sql, &binds).await
+            }
+            #[cfg(feature = "postgres")]
+            TxInner::Postgres(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_fetch_count_native(tx, &sql, &binds).await
+            }
+            #[cfg(feature = "mysql")]
+            TxInner::MySql(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_fetch_count_native(tx, &sql, &binds).await
+            }
+            #[cfg(feature = "any-fallback")]
             TxInner::Sqlx(opt) => {
                 if let Some(tx) = opt.as_mut() {
                     let row = sqlx::query_with(&sql, values_to_any_args(&binds))
@@ -1339,6 +1568,28 @@ impl TableQueryBuilder {
 
         let mut lock = self.tx.inner.lock().await;
         match &mut *lock {
+            #[cfg(feature = "sqlite")]
+            TxInner::Sqlite(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_execute_values_native(tx, &sql, &all_binds).await
+            }
+            #[cfg(feature = "postgres")]
+            TxInner::Postgres(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_execute_values_native(tx, &sql, &all_binds).await
+            }
+            #[cfg(feature = "mysql")]
+            TxInner::MySql(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_execute_values_native(tx, &sql, &all_binds).await
+            }
+            #[cfg(feature = "any-fallback")]
             TxInner::Sqlx(opt) => {
                 if let Some(tx) = opt.as_mut() {
                     let res = sqlx::query_with(&sql, values_to_any_args(&all_binds))
@@ -1382,6 +1633,28 @@ impl TableQueryBuilder {
 
         let mut lock = self.tx.inner.lock().await;
         match &mut *lock {
+            #[cfg(feature = "sqlite")]
+            TxInner::Sqlite(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_execute_values_native(tx, &sql, &all_binds).await
+            }
+            #[cfg(feature = "postgres")]
+            TxInner::Postgres(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_execute_values_native(tx, &sql, &all_binds).await
+            }
+            #[cfg(feature = "mysql")]
+            TxInner::MySql(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_execute_values_native(tx, &sql, &all_binds).await
+            }
+            #[cfg(feature = "any-fallback")]
             TxInner::Sqlx(opt) => {
                 if let Some(tx) = opt.as_mut() {
                     let res = sqlx::query_with(&sql, values_to_any_args(&all_binds))
@@ -1405,7 +1678,10 @@ impl TableQueryBuilder {
     }
 
     /// Insert baris baru ke tabel (Laravel: insert).
-    pub async fn insert<K, V>(&self, values: impl IntoIterator<Item = (K, V)>) -> Result<u64, sqlx::Error>
+    pub async fn insert<K, V>(
+        &self,
+        values: impl IntoIterator<Item = (K, V)>,
+    ) -> Result<u64, sqlx::Error>
     where
         K: AsRef<str>,
         V: ToString,
@@ -1431,7 +1707,33 @@ impl TableQueryBuilder {
         let sql = self.tx.prepare_sql(&raw_sql);
 
         let mut lock = self.tx.inner.lock().await;
+        let insert_binds: Vec<Value> = pairs
+            .iter()
+            .map(|(_, v)| string_to_value(v.clone()))
+            .collect();
         match &mut *lock {
+            #[cfg(feature = "sqlite")]
+            TxInner::Sqlite(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_execute_values_native(tx, &sql, &insert_binds).await
+            }
+            #[cfg(feature = "postgres")]
+            TxInner::Postgres(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_execute_values_native(tx, &sql, &insert_binds).await
+            }
+            #[cfg(feature = "mysql")]
+            TxInner::MySql(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_execute_values_native(tx, &sql, &insert_binds).await
+            }
+            #[cfg(feature = "any-fallback")]
             TxInner::Sqlx(opt) => {
                 if let Some(tx) = opt.as_mut() {
                     let mut q = sqlx::query(&sql);
@@ -1508,7 +1810,33 @@ impl TableQueryBuilder {
             let sql = self.tx.prepare_sql(&raw_sql);
 
             let mut lock = self.tx.inner.lock().await;
+            let batch_binds: Vec<Value> = chunk
+                .iter()
+                .flat_map(|row| row.iter().map(|(_, v)| string_to_value(v.clone())))
+                .collect();
             match &mut *lock {
+                #[cfg(feature = "sqlite")]
+                TxInner::Sqlite(opt) => {
+                    let tx = opt.as_mut().ok_or_else(|| {
+                        sqlx::Error::Configuration("Transaksi sudah ditutup".into())
+                    })?;
+                    total_affected += tx_execute_values_native(tx, &sql, &batch_binds).await?;
+                }
+                #[cfg(feature = "postgres")]
+                TxInner::Postgres(opt) => {
+                    let tx = opt.as_mut().ok_or_else(|| {
+                        sqlx::Error::Configuration("Transaksi sudah ditutup".into())
+                    })?;
+                    total_affected += tx_execute_values_native(tx, &sql, &batch_binds).await?;
+                }
+                #[cfg(feature = "mysql")]
+                TxInner::MySql(opt) => {
+                    let tx = opt.as_mut().ok_or_else(|| {
+                        sqlx::Error::Configuration("Transaksi sudah ditutup".into())
+                    })?;
+                    total_affected += tx_execute_values_native(tx, &sql, &batch_binds).await?;
+                }
+                #[cfg(feature = "any-fallback")]
                 TxInner::Sqlx(opt) => {
                     if let Some(tx) = opt.as_mut() {
                         let mut q = sqlx::query(&sql);
@@ -1545,11 +1873,15 @@ impl TableQueryBuilder {
                             }
                         }
                         let res = q.execute(&mut **conn).await.map_err(|e| {
-                            sqlx::Error::Configuration(format!("MSSQL insert_batch error: {}", e).into())
+                            sqlx::Error::Configuration(
+                                format!("MSSQL insert_batch error: {}", e).into(),
+                            )
                         })?;
                         total_affected += res.rows_affected().iter().sum::<u64>();
                     } else {
-                        return Err(sqlx::Error::Configuration("Transaksi MSSQL sudah ditutup".into()));
+                        return Err(sqlx::Error::Configuration(
+                            "Transaksi MSSQL sudah ditutup".into(),
+                        ));
                     }
                 }
             }
@@ -1559,7 +1891,10 @@ impl TableQueryBuilder {
     }
 
     /// Update baris pada tabel berdasarkan filter WHERE yang ditentukan.
-    pub async fn update<K, V>(&self, values: impl IntoIterator<Item = (K, V)>) -> Result<u64, sqlx::Error>
+    pub async fn update<K, V>(
+        &self,
+        values: impl IntoIterator<Item = (K, V)>,
+    ) -> Result<u64, sqlx::Error>
     where
         K: AsRef<str>,
         V: ToString,
@@ -1598,6 +1933,28 @@ impl TableQueryBuilder {
 
         let mut lock = self.tx.inner.lock().await;
         match &mut *lock {
+            #[cfg(feature = "sqlite")]
+            TxInner::Sqlite(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_execute_values_native(tx, &sql, &all_binds).await
+            }
+            #[cfg(feature = "postgres")]
+            TxInner::Postgres(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_execute_values_native(tx, &sql, &all_binds).await
+            }
+            #[cfg(feature = "mysql")]
+            TxInner::MySql(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_execute_values_native(tx, &sql, &all_binds).await
+            }
+            #[cfg(feature = "any-fallback")]
             TxInner::Sqlx(opt) => {
                 if let Some(tx) = opt.as_mut() {
                     let res = sqlx::query_with(&sql, values_to_any_args(&all_binds))
@@ -1638,11 +1995,36 @@ impl TableQueryBuilder {
             } else {
                 format!(" WHERE {}", compiled_where.sql)
             };
-            let raw_sql = format!("UPDATE {} SET deleted_at = CURRENT_TIMESTAMP{}", self.table, where_clause);
+            let raw_sql = format!(
+                "UPDATE {} SET deleted_at = CURRENT_TIMESTAMP{}",
+                self.table, where_clause
+            );
             let sql = self.tx.prepare_sql(&raw_sql);
 
             let mut lock = self.tx.inner.lock().await;
             match &mut *lock {
+                #[cfg(feature = "sqlite")]
+                TxInner::Sqlite(opt) => {
+                    let tx = opt.as_mut().ok_or_else(|| {
+                        sqlx::Error::Configuration("Transaksi sudah ditutup".into())
+                    })?;
+                    tx_execute_values_native(tx, &sql, &compiled_where.binds).await
+                }
+                #[cfg(feature = "postgres")]
+                TxInner::Postgres(opt) => {
+                    let tx = opt.as_mut().ok_or_else(|| {
+                        sqlx::Error::Configuration("Transaksi sudah ditutup".into())
+                    })?;
+                    tx_execute_values_native(tx, &sql, &compiled_where.binds).await
+                }
+                #[cfg(feature = "mysql")]
+                TxInner::MySql(opt) => {
+                    let tx = opt.as_mut().ok_or_else(|| {
+                        sqlx::Error::Configuration("Transaksi sudah ditutup".into())
+                    })?;
+                    tx_execute_values_native(tx, &sql, &compiled_where.binds).await
+                }
+                #[cfg(feature = "any-fallback")]
                 TxInner::Sqlx(opt) => {
                     if let Some(tx) = opt.as_mut() {
                         let res = sqlx::query_with(&sql, values_to_any_args(&compiled_where.binds))
@@ -1668,18 +2050,44 @@ impl TableQueryBuilder {
     pub async fn restore(&self) -> Result<u64, sqlx::Error> {
         self.check_valid()?;
         self.reject_join_mutation("restore")?;
-        let compiled_where = compile_conditions_with_base(&self.conds, Some(("", true)), None, self.tx.kind());
+        let compiled_where =
+            compile_conditions_with_base(&self.conds, Some(("", true)), None, self.tx.kind());
         let where_clause = if compiled_where.sql.is_empty() {
             String::new()
         } else {
             format!(" WHERE {}", compiled_where.sql)
         };
 
-        let raw_sql = format!("UPDATE {} SET deleted_at = NULL{}", self.table, where_clause);
+        let raw_sql = format!(
+            "UPDATE {} SET deleted_at = NULL{}",
+            self.table, where_clause
+        );
         let sql = self.tx.prepare_sql(&raw_sql);
 
         let mut lock = self.tx.inner.lock().await;
         match &mut *lock {
+            #[cfg(feature = "sqlite")]
+            TxInner::Sqlite(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_execute_values_native(tx, &sql, &compiled_where.binds).await
+            }
+            #[cfg(feature = "postgres")]
+            TxInner::Postgres(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_execute_values_native(tx, &sql, &compiled_where.binds).await
+            }
+            #[cfg(feature = "mysql")]
+            TxInner::MySql(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_execute_values_native(tx, &sql, &compiled_where.binds).await
+            }
+            #[cfg(feature = "any-fallback")]
             TxInner::Sqlx(opt) => {
                 if let Some(tx) = opt.as_mut() {
                     let res = sqlx::query_with(&sql, values_to_any_args(&compiled_where.binds))
@@ -1714,6 +2122,28 @@ impl TableQueryBuilder {
 
         let mut lock = self.tx.inner.lock().await;
         match &mut *lock {
+            #[cfg(feature = "sqlite")]
+            TxInner::Sqlite(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_execute_values_native(tx, &sql, &compiled_where.binds).await
+            }
+            #[cfg(feature = "postgres")]
+            TxInner::Postgres(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_execute_values_native(tx, &sql, &compiled_where.binds).await
+            }
+            #[cfg(feature = "mysql")]
+            TxInner::MySql(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                tx_execute_values_native(tx, &sql, &compiled_where.binds).await
+            }
+            #[cfg(feature = "any-fallback")]
             TxInner::Sqlx(opt) => {
                 if let Some(tx) = opt.as_mut() {
                     let res = sqlx::query_with(&sql, values_to_any_args(&compiled_where.binds))

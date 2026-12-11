@@ -1,5 +1,5 @@
 use pakem_derive::PakemModel;
-use pakem_orm::{DatabasePool, Model, DB};
+use pakem_orm::{DB, DatabasePool, Model};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PakemModel)]
@@ -47,7 +47,12 @@ async fn issue1_mysql_native_pool_handles_date_time_datetime_timestamp_bigint_un
     DB::exec(
         &pool,
         "INSERT INTO events (title, date_start, time_start, published_at) VALUES (?, ?, ?, ?)",
-        ["Pakem Conf", "2026-12-11", "09:30:00", "2026-12-11 09:30:00"],
+        [
+            "Pakem Conf",
+            "2026-12-11",
+            "09:30:00",
+            "2026-12-11 09:30:00",
+        ],
     )
     .await
     .expect("insert event");
@@ -68,10 +73,17 @@ async fn issue1_mysql_native_pool_handles_date_time_datetime_timestamp_bigint_un
         .expect("EventIssue1::native on MySQL must succeed");
     assert!(!via_native.is_empty());
 
-    let via_raw = DB::raw(&pool, "SELECT id, title, date_start, time_start, published_at FROM events WHERE title = ?", ["Pakem Conf"])
-        .get()
-        .await
-        .expect("DB::raw on MySQL must succeed");
+    let via_raw = DB::raw(
+        &pool,
+        "SELECT id, title, date_start, time_start, published_at FROM events WHERE title = ?",
+        ["Pakem Conf"],
+    )
+    .get()
+    .await
+    .expect("DB::raw on MySQL must succeed");
     assert!(!via_raw.is_empty());
-    assert_eq!(via_raw[0].string("date_start").ok().as_deref(), Some("2026-12-11"));
+    assert_eq!(
+        via_raw[0].string("date_start").ok().as_deref(),
+        Some("2026-12-11")
+    );
 }

@@ -9,8 +9,10 @@ pub enum Value {
     Null,
     Bool(bool),
     Int(i64),
+    UInt(u64),
     Float(f64),
     Text(String),
+    Bytes(Vec<u8>),
     Date(NaiveDate),
     DateTime(NaiveDateTime),
     Decimal(Decimal),
@@ -18,35 +20,38 @@ pub enum Value {
 }
 
 impl Value {
-    /// Placeholder SQL per dialek untuk nilai ini (`?` atau `CAST(? AS ...)`).
+    /// Placeholder SQL per dialek untuk nilai ini (`?` atau `CAST(? AS ...)` untuk MSSQL).
     /// Untuk `Value::Null`, mengembalikan `"NULL"` dan **tidak** menambah bind parameter.
     pub fn placeholder(&self, dialect: DatabaseKind) -> &'static str {
         match self {
             Value::Null => "NULL",
-            Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Text(_) => "?",
+            Value::Bool(_)
+            | Value::Int(_)
+            | Value::UInt(_)
+            | Value::Float(_)
+            | Value::Text(_)
+            | Value::Bytes(_) => "?",
             Value::Date(_) => match dialect {
-                DatabaseKind::Postgres | DatabaseKind::Mssql => "CAST(? AS DATE)",
-                DatabaseKind::MySql | DatabaseKind::Sqlite => "?",
+                DatabaseKind::Mssql => "CAST(? AS DATE)",
+                DatabaseKind::Postgres | DatabaseKind::MySql | DatabaseKind::Sqlite => "?",
             },
             Value::DateTime(_) => match dialect {
-                DatabaseKind::Postgres => "CAST(? AS TIMESTAMP)",
                 DatabaseKind::Mssql => "CAST(? AS DATETIME2)",
-                DatabaseKind::MySql | DatabaseKind::Sqlite => "?",
+                DatabaseKind::Postgres | DatabaseKind::MySql | DatabaseKind::Sqlite => "?",
             },
             Value::Decimal(_) => match dialect {
-                DatabaseKind::Postgres => "CAST(? AS NUMERIC)",
-                DatabaseKind::MySql | DatabaseKind::Mssql => "CAST(? AS DECIMAL(38,10))",
-                DatabaseKind::Sqlite => "?",
+                DatabaseKind::Mssql => "CAST(? AS DECIMAL(38,10))",
+                DatabaseKind::Postgres | DatabaseKind::MySql | DatabaseKind::Sqlite => "?",
             },
             Value::Uuid(_) => match dialect {
-                DatabaseKind::Postgres => "CAST(? AS UUID)",
                 DatabaseKind::Mssql => "CAST(? AS UNIQUEIDENTIFIER)",
-                DatabaseKind::MySql | DatabaseKind::Sqlite => "?",
+                DatabaseKind::Postgres | DatabaseKind::MySql | DatabaseKind::Sqlite => "?",
             },
         }
     }
 
     /// Tambahkan nilai ke `sqlx::any::AnyArguments` (melewati `Value::Null` karena literal `NULL`).
+    #[cfg(feature = "any-fallback")]
     pub fn bind_to(&self, args: &mut sqlx::any::AnyArguments<'_>) {
         use sqlx::Arguments;
         match self {
@@ -57,11 +62,21 @@ impl Value {
             Value::Int(v) => {
                 let _ = args.add(*v);
             }
+            Value::UInt(v) => {
+                if let Ok(i) = i64::try_from(*v) {
+                    let _ = args.add(i);
+                } else {
+                    let _ = args.add(v.to_string());
+                }
+            }
             Value::Float(v) => {
                 let _ = args.add(*v);
             }
             Value::Text(s) => {
                 let _ = args.add(s.clone());
+            }
+            Value::Bytes(b) => {
+                let _ = args.add(b.clone());
             }
             Value::Date(d) => {
                 let _ = args.add(d.format("%Y-%m-%d").to_string());
@@ -79,6 +94,7 @@ impl Value {
     }
 
     /// Tambahkan nilai ke `AnyArguments` tanpa melewati `Null` (untuk `UPDATE col = ?` atau `Raw`).
+    #[cfg(feature = "any-fallback")]
     pub fn bind_literal_to(&self, args: &mut sqlx::any::AnyArguments<'_>) {
         use sqlx::Arguments;
         match self {
@@ -90,6 +106,7 @@ impl Value {
     }
 
     /// Tambahkan nilai ke `sqlx::Arguments` native (`SqliteArguments`, `PgArguments`, `MySqlArguments`).
+    /// Aturan tunggal: `Value::Null` di daftar bind selalu mengikat `NULL`.
     pub fn bind_to_native<'q, DB>(&self, args: &mut DB::Arguments<'q>)
     where
         DB: sqlx::Database,
@@ -101,18 +118,30 @@ impl Value {
     {
         use sqlx::Arguments;
         match self {
-            Value::Null => {}
+            Value::Null => {
+                let _ = args.add(Option::<String>::None);
+            }
             Value::Bool(v) => {
                 let _ = args.add(*v);
             }
             Value::Int(v) => {
                 let _ = args.add(*v);
             }
+            Value::UInt(v) => {
+                if let Ok(i) = i64::try_from(*v) {
+                    let _ = args.add(i);
+                } else {
+                    let _ = args.add(v.to_string());
+                }
+            }
             Value::Float(v) => {
                 let _ = args.add(*v);
             }
             Value::Text(s) => {
                 let _ = args.add(s.clone());
+            }
+            Value::Bytes(b) => {
+                let _ = args.add(String::from_utf8_lossy(b).into_owned());
             }
             Value::Date(d) => {
                 let _ = args.add(d.format("%Y-%m-%d").to_string());
@@ -147,6 +176,172 @@ impl Value {
             _ => self.bind_to_native::<DB>(args),
         }
     }
+}
+
+/// Trait bind `Value` bertipe asli untuk backend native `sqlx::Database`.
+pub trait NativeValueBind: sqlx::Database {
+    fn bind_native_typed<'q>(args: &mut Self::Arguments<'q>, v: &Value) -> Result<(), sqlx::Error>;
+}
+
+#[cfg(feature = "sqlite")]
+impl NativeValueBind for sqlx::Sqlite {
+    fn bind_native_typed<'q>(
+        args: &mut sqlx::sqlite::SqliteArguments<'q>,
+        v: &Value,
+    ) -> Result<(), sqlx::Error> {
+        use sqlx::Arguments;
+        match v {
+            Value::Null => {
+                let _ = args.add(Option::<String>::None);
+            }
+            Value::Bool(b) => {
+                let _ = args.add(*b);
+            }
+            Value::Int(i) => {
+                let _ = args.add(*i);
+            }
+            Value::UInt(u) => {
+                let i = i64::try_from(*u).map_err(|_| {
+                    sqlx::Error::Protocol(format!(
+                        "Nilai u64 ({u}) melebihi batas i64::MAX pada SQLite"
+                    ))
+                })?;
+                let _ = args.add(i);
+            }
+            Value::Float(f) => {
+                let _ = args.add(*f);
+            }
+            Value::Text(s) => {
+                let _ = args.add(s.clone());
+            }
+            Value::Bytes(b) => {
+                let _ = args.add(b.clone());
+            }
+            Value::Date(d) => {
+                let _ = args.add(d.format("%Y-%m-%d").to_string());
+            }
+            Value::DateTime(dt) => {
+                let _ = args.add(dt.format("%Y-%m-%d %H:%M:%S%.f").to_string());
+            }
+            Value::Decimal(dec) => {
+                let _ = args.add(dec.to_string());
+            }
+            Value::Uuid(u) => {
+                let _ = args.add(u.to_string());
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "postgres")]
+impl NativeValueBind for sqlx::Postgres {
+    fn bind_native_typed<'q>(
+        args: &mut sqlx::postgres::PgArguments,
+        v: &Value,
+    ) -> Result<(), sqlx::Error> {
+        use sqlx::Arguments;
+        match v {
+            Value::Null => {
+                let _ = args.add(Option::<String>::None);
+            }
+            Value::Bool(b) => {
+                let _ = args.add(*b);
+            }
+            Value::Int(i) => {
+                let _ = args.add(*i);
+            }
+            Value::UInt(u) => {
+                if let Ok(i) = i64::try_from(*u) {
+                    let _ = args.add(i);
+                } else {
+                    let _ = args.add(Decimal::from(*u));
+                }
+            }
+            Value::Float(f) => {
+                let _ = args.add(*f);
+            }
+            Value::Text(s) => {
+                let _ = args.add(s.clone());
+            }
+            Value::Bytes(b) => {
+                let _ = args.add(b.clone());
+            }
+            Value::Date(d) => {
+                let _ = args.add(*d);
+            }
+            Value::DateTime(dt) => {
+                let _ = args.add(*dt);
+            }
+            Value::Decimal(dec) => {
+                let _ = args.add(*dec);
+            }
+            Value::Uuid(u) => {
+                let _ = args.add(*u);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "mysql")]
+impl NativeValueBind for sqlx::MySql {
+    fn bind_native_typed<'q>(
+        args: &mut sqlx::mysql::MySqlArguments,
+        v: &Value,
+    ) -> Result<(), sqlx::Error> {
+        use sqlx::Arguments;
+        match v {
+            Value::Null => {
+                let _ = args.add(Option::<String>::None);
+            }
+            Value::Bool(b) => {
+                let _ = args.add(*b);
+            }
+            Value::Int(i) => {
+                let _ = args.add(*i);
+            }
+            Value::UInt(u) => {
+                let _ = args.add(*u);
+            }
+            Value::Float(f) => {
+                let _ = args.add(*f);
+            }
+            Value::Text(s) => {
+                let _ = args.add(s.clone());
+            }
+            Value::Bytes(b) => {
+                let _ = args.add(b.clone());
+            }
+            Value::Date(d) => {
+                let _ = args.add(*d);
+            }
+            Value::DateTime(dt) => {
+                let _ = args.add(*dt);
+            }
+            Value::Decimal(dec) => {
+                let _ = args.add(*dec);
+            }
+            Value::Uuid(u) => {
+                let _ = args.add(u.to_string());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Konversi slice `Value` ke `DB::Arguments` native dengan bind bertipe asli per backend.
+pub fn try_values_to_native_args<'q, DB: NativeValueBind>(
+    binds: &[Value],
+) -> Result<DB::Arguments<'q>, sqlx::Error>
+where
+    DB::Arguments<'q>: Default,
+{
+    let mut args = <DB::Arguments<'q> as Default>::default();
+    for b in binds {
+        DB::bind_native_typed(&mut args, b)?;
+    }
+    Ok(args)
 }
 
 /// Konversi slice `Value` ke `DB::Arguments` native (melewati `Value::Null`).
@@ -198,12 +393,22 @@ impl From<u16> for Value {
 }
 impl From<u32> for Value {
     fn from(v: u32) -> Self {
-        Value::Int(v as i64)
+        Value::UInt(v as u64)
     }
 }
 impl From<u64> for Value {
     fn from(v: u64) -> Self {
-        Value::Int(v as i64)
+        Value::UInt(v)
+    }
+}
+impl From<Vec<u8>> for Value {
+    fn from(v: Vec<u8>) -> Self {
+        Value::Bytes(v)
+    }
+}
+impl From<&[u8]> for Value {
+    fn from(v: &[u8]) -> Self {
+        Value::Bytes(v.to_vec())
     }
 }
 impl From<isize> for Value {
@@ -475,7 +680,11 @@ fn compile_cond(
         }
         Cond::Null(col, is_not_null) => {
             let col_sql = col.qualify(qualify_base);
-            let suffix = if *is_not_null { "IS NOT NULL" } else { "IS NULL" };
+            let suffix = if *is_not_null {
+                "IS NOT NULL"
+            } else {
+                "IS NULL"
+            };
             out.push_str(&format!("{} {}", col_sql, suffix));
         }
         Cond::Column(left, op, right) => {
@@ -618,7 +827,11 @@ pub fn compile_conditions_with_base(
     }
 
     let soft_sql = soft_delete.map(|(table, only_trashed)| {
-        let null_kw = if only_trashed { "IS NOT NULL" } else { "IS NULL" };
+        let null_kw = if only_trashed {
+            "IS NOT NULL"
+        } else {
+            "IS NULL"
+        };
         if table.is_empty() {
             format!("deleted_at {}", null_kw)
         } else {
@@ -644,6 +857,7 @@ pub fn compile_conditions_with_base(
 }
 
 /// Bangun `AnyArguments<'static>` dari slice `&[Value]`.
+#[cfg(feature = "any-fallback")]
 pub fn values_to_any_args(values: &[Value]) -> sqlx::any::AnyArguments<'static> {
     let mut args = sqlx::any::AnyArguments::default();
     for v in values {
@@ -748,18 +962,29 @@ pub fn build_joins_checked(
                 }
                 match &on.kind {
                     JoinOnKind::Cmp { left, op, rhs } => {
-                        let (left_sql, left_binds) = left.compile(dialect, alias_map, None, false)?;
+                        let (left_sql, left_binds) =
+                            left.compile(dialect, alias_map, None, false)?;
                         match rhs {
                             OnRhs::Col(right) => {
                                 right.inner().validate_for_dialect(dialect)?;
                                 right.inner().check_alias_consistency(alias_map)?;
-                                sql.push_str(&format!("{} {} {}", left_sql, op.as_sql(), right.as_str()));
+                                sql.push_str(&format!(
+                                    "{} {} {}",
+                                    left_sql,
+                                    op.as_sql(),
+                                    right.as_str()
+                                ));
                                 binds.extend(left_binds);
                             }
                             OnRhs::Expr(right_expr) => {
                                 let (right_sql, right_binds) =
                                     right_expr.compile(dialect, alias_map, None, false)?;
-                                sql.push_str(&format!("{} {} {}", left_sql, op.as_sql(), right_sql));
+                                sql.push_str(&format!(
+                                    "{} {} {}",
+                                    left_sql,
+                                    op.as_sql(),
+                                    right_sql
+                                ));
                                 binds.extend(left_binds);
                                 binds.extend(right_binds);
                             }
@@ -786,13 +1011,20 @@ pub fn build_joins_checked(
                                 }
                             },
                             OnRhs::IsNull(is_not_null) => {
-                                let kw = if *is_not_null { "IS NOT NULL" } else { "IS NULL" };
+                                let kw = if *is_not_null {
+                                    "IS NOT NULL"
+                                } else {
+                                    "IS NULL"
+                                };
                                 sql.push_str(&format!("{} {}", left_sql, kw));
                                 binds.extend(left_binds);
                             }
                         }
                     }
-                    JoinOnKind::Raw { sql: raw_sql, binds: raw_binds } => {
+                    JoinOnKind::Raw {
+                        sql: raw_sql,
+                        binds: raw_binds,
+                    } => {
                         sql.push_str(raw_sql);
                         binds.extend(raw_binds.iter().cloned());
                     }

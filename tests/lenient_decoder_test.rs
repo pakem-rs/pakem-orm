@@ -45,7 +45,7 @@ async fn lenient_any_row_decodes_blob_string_int_bool_and_raw_ident() {
     .bind("article")
     .bind(1_i64)
     .bind("42000")
-    .execute(&pool.pool)
+    .execute(pool.sqlite().expect("native sqlite pool"))
     .await
     .unwrap();
 
@@ -58,7 +58,7 @@ async fn lenient_any_row_decodes_blob_string_int_bool_and_raw_ident() {
     .bind(0_i64)
     .bind("0")
     .bind("2026-12-06 23:00:00")
-    .execute(&pool.pool)
+    .execute(pool.sqlite().expect("native sqlite pool"))
     .await
     .unwrap();
 
@@ -139,7 +139,7 @@ async fn lenient_any_row_handles_null_non_option_and_numeric_to_string() {
     )
     .bind(150_000_i64)
     .bind(15000.5_f64)
-    .execute(&pool.pool)
+    .execute(pool.sqlite().expect("native sqlite pool"))
     .await
     .unwrap();
 

@@ -115,7 +115,10 @@ impl AutoSlug {
             if c.is_alphanumeric() {
                 slug.push(c.to_ascii_lowercase());
                 prev_is_dash = false;
-            } else if (c == ' ' || c == '-' || c == '_' || c == '/') && !prev_is_dash && !slug.is_empty() {
+            } else if (c == ' ' || c == '-' || c == '_' || c == '/')
+                && !prev_is_dash
+                && !slug.is_empty()
+            {
                 slug.push('-');
                 prev_is_dash = true;
             }
@@ -147,19 +150,38 @@ impl AutoSlug {
 
         loop {
             let (query, count) = if let Some(id) = exclude_id {
-                let sql = format!("SELECT COUNT(*) as count FROM {} WHERE slug = ? AND id != ?", table);
-                let count: i64 = sqlx::query_scalar(&pool.prepare_sql(&sql))
-                    .bind(&candidate)
-                    .bind(id)
-                    .fetch_one(&pool.pool)
-                    .await?;
+                let sql = format!(
+                    "SELECT COUNT(*) as count FROM {} WHERE slug = ? AND id != ?",
+                    table
+                );
+                let rows = crate::facade::execute_raw_rows(
+                    pool,
+                    &pool.prepare_sql(&sql),
+                    &[
+                        crate::native::NativeBind::Str(&candidate),
+                        crate::native::NativeBind::I64(id),
+                    ],
+                )
+                .await?;
+                let count = rows
+                    .first()
+                    .map(|r| r.int("count"))
+                    .transpose()?
+                    .unwrap_or(0);
                 (sql, count)
             } else {
                 let sql = format!("SELECT COUNT(*) as count FROM {} WHERE slug = ?", table);
-                let count: i64 = sqlx::query_scalar(&pool.prepare_sql(&sql))
-                    .bind(&candidate)
-                    .fetch_one(&pool.pool)
-                    .await?;
+                let rows = crate::facade::execute_raw_rows(
+                    pool,
+                    &pool.prepare_sql(&sql),
+                    &[crate::native::NativeBind::Str(&candidate)],
+                )
+                .await?;
+                let count = rows
+                    .first()
+                    .map(|r| r.int("count"))
+                    .transpose()?
+                    .unwrap_or(0);
                 (sql, count)
             };
             let _ = query;

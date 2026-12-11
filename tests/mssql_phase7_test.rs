@@ -20,8 +20,10 @@ pub struct Pegawai {
 #[tokio::test]
 #[ignore = "Membutuhkan container SQL Server (profile test-db) / MSSQL_TEST_URL"]
 async fn wp0_red_s2_mssql_reads_binary_foto_as_bytes_not_null() {
-    let dsn = std::env::var("MSSQL_TEST_URL")
-        .unwrap_or_else(|_| "mssql://sa:PakemStrong!Pass2026@127.0.0.1:1433/master?TrustServerCertificate=true".to_string());
+    let dsn = std::env::var("MSSQL_TEST_URL").unwrap_or_else(|_| {
+        "mssql://sa:PakemStrong!Pass2026@127.0.0.1:1433/master?TrustServerCertificate=true"
+            .to_string()
+    });
     let pool = DatabasePool::connect(&dsn).await.unwrap();
 
     let row = Pegawai::native(&pool)
@@ -31,7 +33,10 @@ async fn wp0_red_s2_mssql_reads_binary_foto_as_bytes_not_null() {
         .unwrap()
         .expect("pegawai #1 should exist");
 
-    assert!(row.foto.is_some(), "foto VARBINARY(MAX) tidak boleh terbaca sebagai None/Null");
+    assert!(
+        row.foto.is_some(),
+        "foto VARBINARY(MAX) tidak boleh terbaca sebagai None/Null"
+    );
 }
 
 /// WP0 Test Merah S4 (Container SQL Server): nilai berisi tanda kutip `'` tidak merusak query
@@ -39,8 +44,10 @@ async fn wp0_red_s2_mssql_reads_binary_foto_as_bytes_not_null() {
 #[tokio::test]
 #[ignore = "Membutuhkan container SQL Server (profile test-db) / MSSQL_TEST_URL"]
 async fn wp0_red_s4_mssql_single_quote_value_does_not_break_query() {
-    let dsn = std::env::var("MSSQL_TEST_URL")
-        .unwrap_or_else(|_| "mssql://sa:PakemStrong!Pass2026@127.0.0.1:1433/master?TrustServerCertificate=true".to_string());
+    let dsn = std::env::var("MSSQL_TEST_URL").unwrap_or_else(|_| {
+        "mssql://sa:PakemStrong!Pass2026@127.0.0.1:1433/master?TrustServerCertificate=true"
+            .to_string()
+    });
     let pool = DatabasePool::connect(&dsn).await.unwrap();
 
     let rows = Pegawai::native(&pool)

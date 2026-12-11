@@ -3,3 +3,4 @@
 *.sqlite
 *.db
 Cargo.lock
+docs/history_pekerjaan/

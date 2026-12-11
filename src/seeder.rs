@@ -38,7 +38,9 @@ pub trait Seeder: Send + Sync {
 /// ```rust,ignore
 /// call_seeder::<UserSeeder>(db).await?;
 /// ```
-pub async fn call_seeder<S: Seeder + Default + 'static>(db: &DatabasePool) -> Result<(), sqlx::Error> {
+pub async fn call_seeder<S: Seeder + Default + 'static>(
+    db: &DatabasePool,
+) -> Result<(), sqlx::Error> {
     let seeder = S::default();
     seeder.run(db).await
 }
@@ -88,7 +90,10 @@ impl SeederRegistry {
 
     /// Jalankan seluruh seeder yang terdaftar secara berurutan
     pub async fn run_all(&self, db: &DatabasePool) -> Result<(), sqlx::Error> {
-        println!("🌱 Menjalankan seluruh seeder yang terdaftar ({} seeder)...", self.entries.len());
+        println!(
+            "🌱 Menjalankan seluruh seeder yang terdaftar ({} seeder)...",
+            self.entries.len()
+        );
         for (name, seeder_fn) in &self.entries {
             println!("  ➔ Menjalankan {}", name);
             seeder_fn(db).await?;

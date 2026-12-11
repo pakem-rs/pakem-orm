@@ -14,10 +14,16 @@ pub enum NativeBind<'a> {
     Bool(bool),
     I32(i32),
     I64(i64),
+    U64(u64),
     F64(f64),
     Str(&'a str),
     String(String),
     Bytes(&'a [u8]),
+    OwnedBytes(Vec<u8>),
+    Date(chrono::NaiveDate),
+    DateTime(chrono::NaiveDateTime),
+    Decimal(rust_decimal::Decimal),
+    Uuid(uuid::Uuid),
 }
 
 /// Konversi ke `NativeBind<'a>` untuk query native tanpa `sqlx::Any`.
@@ -58,6 +64,41 @@ impl<'a> IntoNativeBind<'a> for String {
 impl<'a> IntoNativeBind<'a> for &'a [u8] {
     fn into_native_bind(self) -> NativeBind<'a> {
         NativeBind::Bytes(self)
+    }
+}
+impl<'a> IntoNativeBind<'a> for u32 {
+    fn into_native_bind(self) -> NativeBind<'a> {
+        NativeBind::U64(self as u64)
+    }
+}
+impl<'a> IntoNativeBind<'a> for u64 {
+    fn into_native_bind(self) -> NativeBind<'a> {
+        NativeBind::U64(self)
+    }
+}
+impl<'a> IntoNativeBind<'a> for Vec<u8> {
+    fn into_native_bind(self) -> NativeBind<'a> {
+        NativeBind::OwnedBytes(self)
+    }
+}
+impl<'a> IntoNativeBind<'a> for chrono::NaiveDate {
+    fn into_native_bind(self) -> NativeBind<'a> {
+        NativeBind::Date(self)
+    }
+}
+impl<'a> IntoNativeBind<'a> for chrono::NaiveDateTime {
+    fn into_native_bind(self) -> NativeBind<'a> {
+        NativeBind::DateTime(self)
+    }
+}
+impl<'a> IntoNativeBind<'a> for rust_decimal::Decimal {
+    fn into_native_bind(self) -> NativeBind<'a> {
+        NativeBind::Decimal(self)
+    }
+}
+impl<'a> IntoNativeBind<'a> for uuid::Uuid {
+    fn into_native_bind(self) -> NativeBind<'a> {
+        NativeBind::Uuid(self)
     }
 }
 impl<'a, T: IntoNativeBind<'a>> IntoNativeBind<'a> for Option<T> {
@@ -411,7 +452,7 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
             if let Some(ref sqlite) = self.pool.sqlite_pool {
                 let mut args = sqlx::sqlite::SqliteArguments::default();
                 for b in &self.binds {
-                    bind_sqlite(&mut args, b);
+                    bind_native_value::<sqlx::Sqlite>(&mut args, b)?;
                 }
                 let raw_rows = sqlx::query_with(&sql, args).fetch_all(sqlite).await?;
                 let mut out = Vec::with_capacity(raw_rows.len());
@@ -467,7 +508,7 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
                 } else {
                     let mut args = sqlx::postgres::PgArguments::default();
                     for b in &self.binds {
-                        bind_pg(&mut args, b);
+                        bind_native_value::<sqlx::Postgres>(&mut args, b)?;
                     }
                     let mut stream = sqlx::query_with(&sql, args).persistent(true).fetch(pg);
                     while let Some(row) = stream.try_next().await? {
@@ -483,7 +524,7 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
             if let Some(ref mysql) = self.pool.mysql_pool {
                 let mut args = sqlx::mysql::MySqlArguments::default();
                 for b in &self.binds {
-                    bind_mysql(&mut args, b);
+                    bind_native_value::<sqlx::MySql>(&mut args, b)?;
                 }
                 let raw_rows = sqlx::query_with(&sql, args).fetch_all(mysql).await?;
                 let mut out = Vec::with_capacity(raw_rows.len());
@@ -519,13 +560,18 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
         }
 
         // Fallback sqlx::Any
-        let mut args = sqlx::any::AnyArguments::default();
-        for b in &self.binds {
-            bind_any(&mut args, b);
+        #[cfg(feature = "any-fallback")]
+        {
+            let mut args = sqlx::any::AnyArguments::default();
+            for b in &self.binds {
+                bind_any(&mut args, b);
+            }
+            return sqlx::query_as_with::<sqlx::Any, T, _>(&sql, args)
+                .fetch_all(&self.pool.pool)
+                .await;
         }
-        sqlx::query_as_with::<sqlx::Any, T, _>(&sql, args)
-            .fetch_all(&self.pool.pool)
-            .await
+        #[cfg(not(feature = "any-fallback"))]
+        Err(DatabasePool::no_native_pool_err(self.pool.kind))
     }
 
     /// Ambil satu baris pertama secara native tanpa alokasi `Vec` berlebih.
@@ -538,7 +584,7 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
             if let Some(ref sqlite) = self.pool.sqlite_pool {
                 let mut args = sqlx::sqlite::SqliteArguments::default();
                 for b in &self.binds {
-                    bind_sqlite(&mut args, b);
+                    bind_native_value::<sqlx::Sqlite>(&mut args, b)?;
                 }
                 return sqlx::query_with(&sql, args)
                     .try_map(|row| T::from_sqlite_row(&row))
@@ -552,7 +598,7 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
             if let Some(ref pg) = self.pool.pg_pool {
                 let mut args = sqlx::postgres::PgArguments::default();
                 for b in &self.binds {
-                    bind_pg(&mut args, b);
+                    bind_native_value::<sqlx::Postgres>(&mut args, b)?;
                 }
                 return sqlx::query_with(&sql, args)
                     .try_map(|row| T::from_pg_row(&row))
@@ -566,7 +612,7 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
             if let Some(ref mysql) = self.pool.mysql_pool {
                 let mut args = sqlx::mysql::MySqlArguments::default();
                 for b in &self.binds {
-                    bind_mysql(&mut args, b);
+                    bind_native_value::<sqlx::MySql>(&mut args, b)?;
                 }
                 return sqlx::query_with(&sql, args)
                     .try_map(|row| T::from_mysql_row(&row))
@@ -581,24 +627,28 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
             return Ok(items.pop());
         }
 
-        let mut args = sqlx::any::AnyArguments::default();
-        for b in &self.binds {
-            bind_any(&mut args, b);
+        #[cfg(feature = "any-fallback")]
+        {
+            let mut args = sqlx::any::AnyArguments::default();
+            for b in &self.binds {
+                bind_any(&mut args, b);
+            }
+            return sqlx::query_as_with::<sqlx::Any, T, _>(&sql, args)
+                .fetch_optional(&self.pool.pool)
+                .await;
         }
-        sqlx::query_as_with::<sqlx::Any, T, _>(&sql, args)
-            .fetch_optional(&self.pool.pool)
-            .await
+        #[cfg(not(feature = "any-fallback"))]
+        Err(DatabasePool::no_native_pool_err(self.pool.kind))
     }
 
     /// Ambil satu nilai kolom bertipe (termasuk kolom lazy seperti `#[pakem(lazy)] pub foto: Option<Vec<u8>>`).
-    pub async fn value<C>(mut self, col: crate::typed::Column<T, C>) -> Result<Option<C::Inner>, sqlx::Error>
+    pub async fn value<C>(
+        mut self,
+        col: crate::typed::Column<T, C>,
+    ) -> Result<Option<C::Inner>, sqlx::Error>
     where
         C: NativeColumnValue,
-        C::Inner: for<'r> sqlx::Decode<'r, sqlx::Any>
-            + sqlx::Type<sqlx::Any>
-            + Send
-            + Unpin
-            + 'static,
+        C::Inner: NativeScalarDecode,
     {
         self.limit = Some(1);
         let col_quoted = match self.pool.kind {
@@ -635,23 +685,70 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
             }
         }
 
-        let mut args = sqlx::any::AnyArguments::default();
-        for b in &self.binds {
-            bind_any(&mut args, b);
+        #[cfg(feature = "sqlite")]
+        if self.pool.kind == DatabaseKind::Sqlite {
+            if let Some(ref sqlite) = self.pool.sqlite_pool {
+                return fetch_optional_scalar_native_binds::<sqlx::Sqlite, C::Inner>(
+                    sqlite,
+                    &sql,
+                    &self.binds,
+                )
+                .await;
+            }
         }
-        let res: Option<Option<C::Inner>> = sqlx::query_scalar_with(&sql, args)
-            .fetch_optional(&self.pool.pool)
-            .await?;
-        Ok(res.flatten())
+        #[cfg(feature = "postgres")]
+        if self.pool.kind == DatabaseKind::Postgres {
+            if let Some(ref pg) = self.pool.pg_pool {
+                return fetch_optional_scalar_native_binds::<sqlx::Postgres, C::Inner>(
+                    pg,
+                    &sql,
+                    &self.binds,
+                )
+                .await;
+            }
+        }
+        #[cfg(feature = "mysql")]
+        if self.pool.kind == DatabaseKind::MySql {
+            if let Some(ref mysql) = self.pool.mysql_pool {
+                return fetch_optional_scalar_native_binds::<sqlx::MySql, C::Inner>(
+                    mysql,
+                    &sql,
+                    &self.binds,
+                )
+                .await;
+            }
+        }
+
+        #[cfg(feature = "any-fallback")]
+        {
+            let mut args = sqlx::any::AnyArguments::default();
+            for b in &self.binds {
+                bind_any(&mut args, b);
+            }
+            let res: Option<Option<C::Inner>> = sqlx::query_scalar_with(&sql, args)
+                .fetch_optional(&self.pool.pool)
+                .await?;
+            Ok(res.flatten())
+        }
+        #[cfg(not(feature = "any-fallback"))]
+        Err(DatabasePool::no_native_pool_err(self.pool.kind))
     }
 
     /// Hitung panjang byte kolom BLOB tanpa mengangkut isi kolomnya (`DATALENGTH` di MSSQL, `LENGTH` di dialek lain).
-    pub async fn blob_len<V>(mut self, col: crate::typed::Column<T, V>) -> Result<Option<i64>, sqlx::Error> {
+    pub async fn blob_len<V>(
+        mut self,
+        col: crate::typed::Column<T, V>,
+    ) -> Result<Option<i64>, sqlx::Error> {
         self.limit = Some(1);
+        let big_int_ty = crate::expr::SqlType::BigInt.to_sql(self.pool.kind);
         let expr = match self.pool.kind {
-            DatabaseKind::Mssql => format!("CAST(DATALENGTH([{}]) AS BIGINT)", col.name()),
-            DatabaseKind::Postgres => format!("CAST(OCTET_LENGTH(\"{}\") AS BIGINT)", col.name()),
-            DatabaseKind::MySql => format!("CAST(OCTET_LENGTH(`{}`) AS SIGNED)", col.name()),
+            DatabaseKind::Mssql => format!("CAST(DATALENGTH([{}]) AS {})", col.name(), big_int_ty),
+            DatabaseKind::Postgres => {
+                format!("CAST(OCTET_LENGTH(\"{}\") AS {})", col.name(), big_int_ty)
+            }
+            DatabaseKind::MySql => {
+                format!("CAST(OCTET_LENGTH(`{}`) AS {})", col.name(), big_int_ty)
+            }
             DatabaseKind::Sqlite => format!("LENGTH(\"{}\")", col.name()),
         };
         let sql = self.build_select_sql(&expr);
@@ -680,7 +777,12 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
                         crate::mssql_adapter::MssqlValue::Null => Ok(None),
                         crate::mssql_adapter::MssqlValue::Int(n) => Ok(Some(n)),
                         other => Err(sqlx::Error::Decode(
-                            format!("blob_len `{}` mengharapkan integer, dapat {:?}", col.name(), other).into(),
+                            format!(
+                                "blob_len `{}` mengharapkan integer, dapat {:?}",
+                                col.name(),
+                                other
+                            )
+                            .into(),
                         )),
                     };
                 }
@@ -688,14 +790,53 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
             }
         }
 
-        let mut args = sqlx::any::AnyArguments::default();
-        for b in &self.binds {
-            bind_any(&mut args, b);
+        #[cfg(feature = "sqlite")]
+        if self.pool.kind == DatabaseKind::Sqlite {
+            if let Some(ref sqlite) = self.pool.sqlite_pool {
+                return fetch_optional_scalar_native_binds::<sqlx::Sqlite, i64>(
+                    sqlite,
+                    &sql,
+                    &self.binds,
+                )
+                .await;
+            }
         }
-        let res: Option<Option<i64>> = sqlx::query_scalar_with(&sql, args)
-            .fetch_optional(&self.pool.pool)
-            .await?;
-        Ok(res.flatten())
+        #[cfg(feature = "postgres")]
+        if self.pool.kind == DatabaseKind::Postgres {
+            if let Some(ref pg) = self.pool.pg_pool {
+                return fetch_optional_scalar_native_binds::<sqlx::Postgres, i64>(
+                    pg,
+                    &sql,
+                    &self.binds,
+                )
+                .await;
+            }
+        }
+        #[cfg(feature = "mysql")]
+        if self.pool.kind == DatabaseKind::MySql {
+            if let Some(ref mysql) = self.pool.mysql_pool {
+                return fetch_optional_scalar_native_binds::<sqlx::MySql, i64>(
+                    mysql,
+                    &sql,
+                    &self.binds,
+                )
+                .await;
+            }
+        }
+
+        #[cfg(feature = "any-fallback")]
+        {
+            let mut args = sqlx::any::AnyArguments::default();
+            for b in &self.binds {
+                bind_any(&mut args, b);
+            }
+            let res: Option<Option<i64>> = sqlx::query_scalar_with(&sql, args)
+                .fetch_optional(&self.pool.pool)
+                .await?;
+            Ok(res.flatten())
+        }
+        #[cfg(not(feature = "any-fallback"))]
+        Err(DatabasePool::no_native_pool_err(self.pool.kind))
     }
 
     /// Hitung jumlah baris secara native (`SELECT COUNT(*)`).
@@ -710,11 +851,9 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
             if let Some(ref sqlite) = self.pool.sqlite_pool {
                 let mut args = sqlx::sqlite::SqliteArguments::default();
                 for b in &self.binds {
-                    bind_sqlite(&mut args, b);
+                    bind_native_value::<sqlx::Sqlite>(&mut args, b)?;
                 }
-                return sqlx::query_scalar_with(&sql, args)
-                    .fetch_one(sqlite)
-                    .await;
+                return sqlx::query_scalar_with(&sql, args).fetch_one(sqlite).await;
             }
         }
 
@@ -723,7 +862,7 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
             if let Some(ref pg) = self.pool.pg_pool {
                 let mut args = sqlx::postgres::PgArguments::default();
                 for b in &self.binds {
-                    bind_pg(&mut args, b);
+                    bind_native_value::<sqlx::Postgres>(&mut args, b)?;
                 }
                 return sqlx::query_scalar_with(&sql, args).fetch_one(pg).await;
             }
@@ -734,11 +873,9 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
             if let Some(ref mysql) = self.pool.mysql_pool {
                 let mut args = sqlx::mysql::MySqlArguments::default();
                 for b in &self.binds {
-                    bind_mysql(&mut args, b);
+                    bind_native_value::<sqlx::MySql>(&mut args, b)?;
                 }
-                return sqlx::query_scalar_with(&sql, args)
-                    .fetch_one(mysql)
-                    .await;
+                return sqlx::query_scalar_with(&sql, args).fetch_one(mysql).await;
             }
         }
 
@@ -755,10 +892,9 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
                 let stream = query.query(&mut *conn).await.map_err(|e| {
                     sqlx::Error::Configuration(format!("MSSQL count query error: {}", e).into())
                 })?;
-                let row = stream
-                    .into_row()
-                    .await
-                    .map_err(|e| sqlx::Error::Configuration(format!("MSSQL count row error: {}", e).into()))?;
+                let row = stream.into_row().await.map_err(|e| {
+                    sqlx::Error::Configuration(format!("MSSQL count row error: {}", e).into())
+                })?;
                 let count = row
                     .and_then(|r| {
                         r.try_get::<i64, _>(0)
@@ -771,13 +907,18 @@ impl<'a, T: Model> NativeQueryBuilder<'a, T> {
             }
         }
 
-        let mut args = sqlx::any::AnyArguments::default();
-        for b in &self.binds {
-            bind_any(&mut args, b);
+        #[cfg(feature = "any-fallback")]
+        {
+            let mut args = sqlx::any::AnyArguments::default();
+            for b in &self.binds {
+                bind_any(&mut args, b);
+            }
+            return sqlx::query_scalar_with(&sql, args)
+                .fetch_one(&self.pool.pool)
+                .await;
         }
-        sqlx::query_scalar_with(&sql, args)
-            .fetch_one(&self.pool.pool)
-            .await
+        #[cfg(not(feature = "any-fallback"))]
+        Err(DatabasePool::no_native_pool_err(self.pool.kind))
     }
 
     /// Keyset chunking (`WHERE id > last_id ORDER BY id ASC LIMIT chunk_size`) —
@@ -1039,105 +1180,407 @@ async fn fetch_where_in_i64<M: Model>(
         }
     }
 
-    let mut args = sqlx::any::AnyArguments::default();
-    for &id in ids {
-        let _ = args.add(id);
+    #[cfg(feature = "any-fallback")]
+    {
+        let mut args = sqlx::any::AnyArguments::default();
+        for &id in ids {
+            let _ = args.add(id);
+        }
+        return sqlx::query_as_with::<sqlx::Any, M, _>(&sql, args)
+            .fetch_all(&pool.pool)
+            .await;
     }
-    sqlx::query_as_with::<sqlx::Any, M, _>(&sql, args)
-        .fetch_all(&pool.pool)
-        .await
+    #[cfg(not(feature = "any-fallback"))]
+    Err(DatabasePool::no_native_pool_err(pool.kind))
+}
+
+/// Mengikat satu `NativeBind` ke `sqlx::Arguments` backend native melalui `NativeBackend`.
+pub(crate) fn bind_native_value<'q, DB: NativeBackend>(
+    args: &mut DB::Arguments<'q>,
+    b: &NativeBind<'_>,
+) -> Result<(), sqlx::Error> {
+    DB::bind_native(args, b)
+}
+
+/// Trait pemersatu backend native `sqlx::Database` untuk bind bertipe & eksekusi generik.
+pub trait NativeBackend: sqlx::Database {
+    fn bind_native<'q>(
+        args: &mut Self::Arguments<'q>,
+        b: &NativeBind<'_>,
+    ) -> Result<(), sqlx::Error>;
+    fn decode_row_json(row: &Self::Row) -> Result<serde_json::Value, sqlx::Error>;
 }
 
 #[cfg(feature = "sqlite")]
-pub(crate) fn bind_sqlite<'a>(args: &mut sqlx::sqlite::SqliteArguments<'a>, b: &NativeBind<'a>) {
-    match b {
-        NativeBind::Null => {
-            let _ = args.add(Option::<i64>::None);
+impl NativeBackend for sqlx::Sqlite {
+    fn bind_native<'q>(
+        args: &mut sqlx::sqlite::SqliteArguments<'q>,
+        b: &NativeBind<'_>,
+    ) -> Result<(), sqlx::Error> {
+        match b {
+            NativeBind::Null => {
+                let _ = args.add(Option::<i64>::None);
+            }
+            NativeBind::Bool(v) => {
+                let _ = args.add(*v);
+            }
+            NativeBind::I32(v) => {
+                let _ = args.add(*v);
+            }
+            NativeBind::I64(v) => {
+                let _ = args.add(*v);
+            }
+            NativeBind::U64(v) => {
+                let i = i64::try_from(*v).map_err(|_| {
+                    sqlx::Error::Protocol(format!(
+                        "Nilai u64 ({v}) melebihi batas i64::MAX pada SQLite"
+                    ))
+                })?;
+                let _ = args.add(i);
+            }
+            NativeBind::F64(v) => {
+                let _ = args.add(*v);
+            }
+            NativeBind::Str(v) => {
+                let _ = args.add(v.to_string());
+            }
+            NativeBind::String(v) => {
+                let _ = args.add(v.clone());
+            }
+            NativeBind::Bytes(v) => {
+                let _ = args.add(v.to_vec());
+            }
+            NativeBind::OwnedBytes(v) => {
+                let _ = args.add(v.clone());
+            }
+            NativeBind::Date(d) => {
+                let _ = args.add(d.format("%Y-%m-%d").to_string());
+            }
+            NativeBind::DateTime(dt) => {
+                let _ = args.add(dt.format("%Y-%m-%d %H:%M:%S%.f").to_string());
+            }
+            NativeBind::Decimal(dec) => {
+                let _ = args.add(dec.to_string());
+            }
+            NativeBind::Uuid(u) => {
+                let _ = args.add(u.to_string());
+            }
         }
-        NativeBind::Bool(v) => {
-            let _ = args.add(*v);
-        }
-        NativeBind::I32(v) => {
-            let _ = args.add(*v);
-        }
-        NativeBind::I64(v) => {
-            let _ = args.add(*v);
-        }
-        NativeBind::F64(v) => {
-            let _ = args.add(*v);
-        }
-        NativeBind::Str(v) => {
-            let _ = args.add(*v);
-        }
-        NativeBind::String(v) => {
-            let _ = args.add(v.clone());
-        }
-        NativeBind::Bytes(v) => {
-            let _ = args.add(*v);
-        }
+        Ok(())
+    }
+
+    fn decode_row_json(row: &Self::Row) -> Result<serde_json::Value, sqlx::Error> {
+        crate::row_decoder::try_sqlite_row_to_json(row)
     }
 }
 
 #[cfg(feature = "postgres")]
-pub(crate) fn bind_pg<'a>(args: &mut sqlx::postgres::PgArguments, b: &NativeBind<'a>) {
-    match b {
-        NativeBind::Null => {
-            let _ = args.add(Option::<i64>::None);
+impl NativeBackend for sqlx::Postgres {
+    fn bind_native<'q>(
+        args: &mut sqlx::postgres::PgArguments,
+        b: &NativeBind<'_>,
+    ) -> Result<(), sqlx::Error> {
+        match b {
+            NativeBind::Null => {
+                let _ = args.add(Option::<i64>::None);
+            }
+            NativeBind::Bool(v) => {
+                let _ = args.add(*v);
+            }
+            NativeBind::I32(v) => {
+                let _ = args.add(*v);
+            }
+            NativeBind::I64(v) => {
+                let _ = args.add(*v);
+            }
+            NativeBind::U64(v) => {
+                if let Ok(i) = i64::try_from(*v) {
+                    let _ = args.add(i);
+                } else {
+                    let _ = args.add(rust_decimal::Decimal::from(*v));
+                }
+            }
+            NativeBind::F64(v) => {
+                let _ = args.add(*v);
+            }
+            NativeBind::Str(v) => {
+                let _ = args.add(v.to_string());
+            }
+            NativeBind::String(v) => {
+                let _ = args.add(v.clone());
+            }
+            NativeBind::Bytes(v) => {
+                let _ = args.add(v.to_vec());
+            }
+            NativeBind::OwnedBytes(v) => {
+                let _ = args.add(v.clone());
+            }
+            NativeBind::Date(d) => {
+                let _ = args.add(*d);
+            }
+            NativeBind::DateTime(dt) => {
+                let _ = args.add(*dt);
+            }
+            NativeBind::Decimal(dec) => {
+                let _ = args.add(*dec);
+            }
+            NativeBind::Uuid(u) => {
+                let _ = args.add(*u);
+            }
         }
-        NativeBind::Bool(v) => {
-            let _ = args.add(*v);
-        }
-        NativeBind::I32(v) => {
-            let _ = args.add(*v);
-        }
-        NativeBind::I64(v) => {
-            let _ = args.add(*v);
-        }
-        NativeBind::F64(v) => {
-            let _ = args.add(*v);
-        }
-        NativeBind::Str(v) => {
-            let _ = args.add(v.to_string());
-        }
-        NativeBind::String(v) => {
-            let _ = args.add(v.clone());
-        }
-        NativeBind::Bytes(v) => {
-            let _ = args.add(v.to_vec());
-        }
+        Ok(())
+    }
+
+    fn decode_row_json(row: &Self::Row) -> Result<serde_json::Value, sqlx::Error> {
+        crate::row_decoder::try_pg_row_to_json(row)
     }
 }
 
 #[cfg(feature = "mysql")]
-pub(crate) fn bind_mysql<'a>(args: &mut sqlx::mysql::MySqlArguments, b: &NativeBind<'a>) {
-    match b {
-        NativeBind::Null => {
-            let _ = args.add(Option::<i64>::None);
+impl NativeBackend for sqlx::MySql {
+    fn bind_native<'q>(
+        args: &mut sqlx::mysql::MySqlArguments,
+        b: &NativeBind<'_>,
+    ) -> Result<(), sqlx::Error> {
+        match b {
+            NativeBind::Null => {
+                let _ = args.add(Option::<i64>::None);
+            }
+            NativeBind::Bool(v) => {
+                let _ = args.add(*v);
+            }
+            NativeBind::I32(v) => {
+                let _ = args.add(*v);
+            }
+            NativeBind::I64(v) => {
+                let _ = args.add(*v);
+            }
+            NativeBind::U64(v) => {
+                let _ = args.add(*v);
+            }
+            NativeBind::F64(v) => {
+                let _ = args.add(*v);
+            }
+            NativeBind::Str(v) => {
+                let _ = args.add(v.to_string());
+            }
+            NativeBind::String(v) => {
+                let _ = args.add(v.clone());
+            }
+            NativeBind::Bytes(v) => {
+                let _ = args.add(v.to_vec());
+            }
+            NativeBind::OwnedBytes(v) => {
+                let _ = args.add(v.clone());
+            }
+            NativeBind::Date(d) => {
+                let _ = args.add(*d);
+            }
+            NativeBind::DateTime(dt) => {
+                let _ = args.add(*dt);
+            }
+            NativeBind::Decimal(dec) => {
+                let _ = args.add(*dec);
+            }
+            NativeBind::Uuid(u) => {
+                let _ = args.add(u.to_string());
+            }
         }
-        NativeBind::Bool(v) => {
-            let _ = args.add(*v);
-        }
-        NativeBind::I32(v) => {
-            let _ = args.add(*v);
-        }
-        NativeBind::I64(v) => {
-            let _ = args.add(*v);
-        }
-        NativeBind::F64(v) => {
-            let _ = args.add(*v);
-        }
-        NativeBind::Str(v) => {
-            let _ = args.add(v.to_string());
-        }
-        NativeBind::String(v) => {
-            let _ = args.add(v.clone());
-        }
-        NativeBind::Bytes(v) => {
-            let _ = args.add(v.to_vec());
-        }
+        Ok(())
+    }
+
+    fn decode_row_json(row: &Self::Row) -> Result<serde_json::Value, sqlx::Error> {
+        crate::row_decoder::try_mysql_row_to_json(row)
     }
 }
 
+pub(crate) async fn fetch_all_native_rows<DB>(
+    pool: &sqlx::Pool<DB>,
+    compiled_sql: &str,
+    binds: &[NativeBind<'_>],
+) -> Result<Vec<crate::row::Row>, sqlx::Error>
+where
+    DB: NativeBackend,
+    for<'e> &'e sqlx::Pool<DB>: sqlx::Executor<'e, Database = DB>,
+    for<'q> DB::Arguments<'q>: Default + sqlx::IntoArguments<'q, DB>,
+{
+    let mut args = <DB::Arguments<'_> as Default>::default();
+    for b in binds {
+        bind_native_value::<DB>(&mut args, b)?;
+    }
+    let rows = sqlx::query_with(compiled_sql, args).fetch_all(pool).await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in &rows {
+        out.push(crate::row::Row(DB::decode_row_json(r)?));
+    }
+    Ok(out)
+}
+
+pub(crate) async fn execute_native_mutation<DB>(
+    pool: &sqlx::Pool<DB>,
+    compiled_sql: &str,
+    binds: &[NativeBind<'_>],
+) -> Result<u64, sqlx::Error>
+where
+    DB: NativeBackend,
+    for<'e> &'e sqlx::Pool<DB>: sqlx::Executor<'e, Database = DB>,
+    for<'q> DB::Arguments<'q>: Default + sqlx::IntoArguments<'q, DB>,
+    <DB as sqlx::Database>::QueryResult: crate::native::NativeQueryResultRows,
+{
+    let mut args = <DB::Arguments<'_> as Default>::default();
+    for b in binds {
+        bind_native_value::<DB>(&mut args, b)?;
+    }
+    let res = sqlx::query_with(compiled_sql, args).execute(pool).await?;
+    Ok(crate::native::NativeQueryResultRows::rows_affected_u64(
+        &res,
+    ))
+}
+
+pub(crate) async fn fetch_optional_bytes_native<DB>(
+    pool: &sqlx::Pool<DB>,
+    compiled_sql: &str,
+    binds: &[NativeBind<'_>],
+) -> Result<Option<Vec<u8>>, sqlx::Error>
+where
+    DB: NativeBackend,
+    for<'e> &'e sqlx::Pool<DB>: sqlx::Executor<'e, Database = DB>,
+    for<'q> DB::Arguments<'q>: Default + sqlx::IntoArguments<'q, DB>,
+    for<'r> Option<Vec<u8>>: sqlx::Decode<'r, DB> + sqlx::Type<DB>,
+    usize: sqlx::ColumnIndex<DB::Row>,
+{
+    let mut args = <DB::Arguments<'_> as Default>::default();
+    for b in binds {
+        bind_native_value::<DB>(&mut args, b)?;
+    }
+    let maybe_row = sqlx::query_with(compiled_sql, args)
+        .fetch_optional(pool)
+        .await?;
+    Ok(match maybe_row {
+        Some(row) => sqlx::Row::try_get::<Option<Vec<u8>>, usize>(&row, 0)?,
+        None => None,
+    })
+}
+
+pub(crate) trait NativeQueryResultRows {
+    fn rows_affected_u64(&self) -> u64;
+}
+
+#[cfg(feature = "sqlite")]
+impl NativeQueryResultRows for sqlx::sqlite::SqliteQueryResult {
+    fn rows_affected_u64(&self) -> u64 {
+        self.rows_affected()
+    }
+}
+
+#[cfg(feature = "postgres")]
+impl NativeQueryResultRows for sqlx::postgres::PgQueryResult {
+    fn rows_affected_u64(&self) -> u64 {
+        self.rows_affected()
+    }
+}
+
+#[cfg(feature = "mysql")]
+impl NativeQueryResultRows for sqlx::mysql::MySqlQueryResult {
+    fn rows_affected_u64(&self) -> u64 {
+        self.rows_affected()
+    }
+}
+
+#[cfg(feature = "sqlite")]
+pub trait SqliteDecodeBound:
+    for<'r> sqlx::Decode<'r, sqlx::Sqlite> + sqlx::Type<sqlx::Sqlite>
+{
+}
+#[cfg(feature = "sqlite")]
+impl<T: for<'r> sqlx::Decode<'r, sqlx::Sqlite> + sqlx::Type<sqlx::Sqlite>> SqliteDecodeBound for T {}
+#[cfg(not(feature = "sqlite"))]
+pub trait SqliteDecodeBound {}
+#[cfg(not(feature = "sqlite"))]
+impl<T> SqliteDecodeBound for T {}
+
+#[cfg(feature = "postgres")]
+pub trait PgDecodeBound:
+    for<'r> sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>
+{
+}
+#[cfg(feature = "postgres")]
+impl<T: for<'r> sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>> PgDecodeBound for T {}
+#[cfg(not(feature = "postgres"))]
+pub trait PgDecodeBound {}
+#[cfg(not(feature = "postgres"))]
+impl<T> PgDecodeBound for T {}
+
+#[cfg(feature = "mysql")]
+pub trait MySqlDecodeBound:
+    for<'r> sqlx::Decode<'r, sqlx::MySql> + sqlx::Type<sqlx::MySql>
+{
+}
+#[cfg(feature = "mysql")]
+impl<T: for<'r> sqlx::Decode<'r, sqlx::MySql> + sqlx::Type<sqlx::MySql>> MySqlDecodeBound for T {}
+#[cfg(not(feature = "mysql"))]
+pub trait MySqlDecodeBound {}
+#[cfg(not(feature = "mysql"))]
+impl<T> MySqlDecodeBound for T {}
+
+#[cfg(feature = "any-fallback")]
+pub trait AnyDecodeBound: for<'r> sqlx::Decode<'r, sqlx::Any> + sqlx::Type<sqlx::Any> {}
+#[cfg(feature = "any-fallback")]
+impl<T: for<'r> sqlx::Decode<'r, sqlx::Any> + sqlx::Type<sqlx::Any>> AnyDecodeBound for T {}
+#[cfg(not(feature = "any-fallback"))]
+pub trait AnyDecodeBound {}
+#[cfg(not(feature = "any-fallback"))]
+impl<T> AnyDecodeBound for T {}
+
+/// Trait marker untuk tipe skalar yang dapat didekode dari backend aktif.
+pub trait NativeScalarDecode:
+    SqliteDecodeBound
+    + PgDecodeBound
+    + MySqlDecodeBound
+    + AnyDecodeBound
+    + Sized
+    + Send
+    + Unpin
+    + 'static
+{
+}
+impl<T> NativeScalarDecode for T where
+    T: SqliteDecodeBound
+        + PgDecodeBound
+        + MySqlDecodeBound
+        + AnyDecodeBound
+        + Sized
+        + Send
+        + Unpin
+        + 'static
+{
+}
+
+pub(crate) async fn fetch_optional_scalar_native_binds<DB, O>(
+    pool: &sqlx::Pool<DB>,
+    sql: &str,
+    binds: &[NativeBind<'_>],
+) -> Result<Option<O>, sqlx::Error>
+where
+    DB: NativeBackend,
+    for<'e> &'e sqlx::Pool<DB>: sqlx::Executor<'e, Database = DB>,
+    for<'q> DB::Arguments<'q>: Default + sqlx::IntoArguments<'q, DB>,
+    O: Sized + Send + Unpin,
+    Option<O>: for<'r> sqlx::Decode<'r, DB> + sqlx::Type<DB>,
+    usize: sqlx::ColumnIndex<DB::Row>,
+{
+    let mut args = <DB::Arguments<'_> as Default>::default();
+    for b in binds {
+        bind_native_value::<DB>(&mut args, b)?;
+    }
+    let maybe_row = sqlx::query_with(sql, args).fetch_optional(pool).await?;
+    Ok(match maybe_row {
+        Some(row) => sqlx::Row::try_get::<Option<O>, usize>(&row, 0)?,
+        None => None,
+    })
+}
+
+#[cfg(feature = "any-fallback")]
 pub(crate) fn bind_any<'a>(args: &mut sqlx::any::AnyArguments<'a>, b: &NativeBind<'a>) {
     match b {
         NativeBind::Null => {
@@ -1152,6 +1595,13 @@ pub(crate) fn bind_any<'a>(args: &mut sqlx::any::AnyArguments<'a>, b: &NativeBin
         NativeBind::I64(v) => {
             let _ = args.add(*v);
         }
+        NativeBind::U64(v) => {
+            if let Ok(i) = i64::try_from(*v) {
+                let _ = args.add(i);
+            } else {
+                let _ = args.add(v.to_string());
+            }
+        }
         NativeBind::F64(v) => {
             let _ = args.add(*v);
         }
@@ -1164,6 +1614,21 @@ pub(crate) fn bind_any<'a>(args: &mut sqlx::any::AnyArguments<'a>, b: &NativeBin
         NativeBind::Bytes(v) => {
             let _ = args.add(*v);
         }
+        NativeBind::OwnedBytes(v) => {
+            let _ = args.add(v.clone());
+        }
+        NativeBind::Date(d) => {
+            let _ = args.add(d.format("%Y-%m-%d").to_string());
+        }
+        NativeBind::DateTime(dt) => {
+            let _ = args.add(dt.format("%Y-%m-%d %H:%M:%S%.f").to_string());
+        }
+        NativeBind::Decimal(dec) => {
+            let _ = args.add(dec.to_string());
+        }
+        NativeBind::Uuid(u) => {
+            let _ = args.add(u.to_string());
+        }
     }
 }
 
@@ -1174,10 +1639,22 @@ pub(crate) fn bind_mssql<'a>(query: &mut tiberius::Query<'a>, b: &'a NativeBind<
         NativeBind::Bool(v) => query.bind(*v),
         NativeBind::I32(v) => query.bind(*v),
         NativeBind::I64(v) => query.bind(*v),
+        NativeBind::U64(v) => {
+            if let Ok(i) = i64::try_from(*v) {
+                query.bind(i);
+            } else {
+                query.bind(v.to_string());
+            }
+        }
         NativeBind::F64(v) => query.bind(*v),
         NativeBind::Str(v) => query.bind(*v),
         NativeBind::String(v) => query.bind(v.as_str()),
         NativeBind::Bytes(v) => query.bind(*v),
+        NativeBind::OwnedBytes(v) => query.bind(v.as_slice()),
+        NativeBind::Date(d) => query.bind(*d),
+        NativeBind::DateTime(dt) => query.bind(*dt),
+        NativeBind::Decimal(dec) => query.bind(dec.to_string()),
+        NativeBind::Uuid(u) => query.bind(*u),
     }
 }
 
@@ -1261,9 +1738,9 @@ impl NativeColumnValue for i32 {
     ) -> Result<Option<Self::Inner>, sqlx::Error> {
         match val {
             crate::mssql_adapter::MssqlValue::Null => Ok(None),
-            crate::mssql_adapter::MssqlValue::Int(i) => i32::try_from(i)
-                .map(Some)
-                .map_err(|_| sqlx::Error::Decode(format!("kolom `{}` overflow i32: {}", col, i).into())),
+            crate::mssql_adapter::MssqlValue::Int(i) => i32::try_from(i).map(Some).map_err(|_| {
+                sqlx::Error::Decode(format!("kolom `{}` overflow i32: {}", col, i).into())
+            }),
             other => Err(sqlx::Error::Decode(
                 format!("kolom `{}` diharapkan i32, dapat {:?}", col, other).into(),
             )),

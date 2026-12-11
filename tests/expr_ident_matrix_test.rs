@@ -4,7 +4,7 @@ use common::sqlite_pool;
 use pakem_orm::cond::Value;
 use pakem_orm::connection::DatabaseKind;
 use pakem_orm::expr::{
-    cast, coalesce, col, concat, len, lower, ltrim, rtrim, substr, trim, upper, val, Expr,
+    Expr, cast, coalesce, col, concat, len, lower, ltrim, rtrim, substr, trim, upper, val,
 };
 use pakem_orm::ident::{Ident, TableRef};
 
@@ -136,10 +136,7 @@ fn test_expr_dialect_compilation() {
     );
 
     let concat_e = concat([col("a"), col("b")]);
-    assert_eq!(
-        concat_e.to_sql(DatabaseKind::Sqlite).unwrap(),
-        "(a || b)"
-    );
+    assert_eq!(concat_e.to_sql(DatabaseKind::Sqlite).unwrap(), "(a || b)");
     assert_eq!(
         concat_e.to_sql(DatabaseKind::Mssql).unwrap(),
         "CONCAT(a, b)"
@@ -159,15 +156,31 @@ fn test_expr_dialect_compilation() {
 fn test_dialect_bounds_and_table_ref_aliases() {
     let four_part = Ident::parse("server.db.dbo.pegawai", false).unwrap();
     assert!(four_part.validate_for_dialect(DatabaseKind::Mssql).is_ok());
-    assert!(four_part.validate_for_dialect(DatabaseKind::Postgres).is_err());
+    assert!(
+        four_part
+            .validate_for_dialect(DatabaseKind::Postgres)
+            .is_err()
+    );
     assert!(four_part.validate_for_dialect(DatabaseKind::MySql).is_err());
-    assert!(four_part.validate_for_dialect(DatabaseKind::Sqlite).is_err());
+    assert!(
+        four_part
+            .validate_for_dialect(DatabaseKind::Sqlite)
+            .is_err()
+    );
 
     let three_part = Ident::parse("dbo.users.id", false).unwrap();
     assert!(three_part.validate_for_dialect(DatabaseKind::Mssql).is_ok());
-    assert!(three_part.validate_for_dialect(DatabaseKind::Postgres).is_ok());
+    assert!(
+        three_part
+            .validate_for_dialect(DatabaseKind::Postgres)
+            .is_ok()
+    );
     assert!(three_part.validate_for_dialect(DatabaseKind::MySql).is_ok());
-    assert!(three_part.validate_for_dialect(DatabaseKind::Sqlite).is_err());
+    assert!(
+        three_part
+            .validate_for_dialect(DatabaseKind::Sqlite)
+            .is_err()
+    );
 
     let t1 = TableRef::parse("dbo.pegawai AS p").unwrap();
     assert_eq!(t1.from_sql(), "dbo.pegawai AS p");

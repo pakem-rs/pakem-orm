@@ -7,6 +7,7 @@ pub mod factory;
 pub mod faker;
 pub mod grammar;
 pub mod ident;
+#[cfg(feature = "any-fallback")]
 pub mod migration;
 pub mod model;
 pub mod mssql_adapter;
@@ -21,20 +22,22 @@ pub mod transaction;
 pub mod typed;
 
 pub use audit::{Audit, AuditLog, AuditRecordBuilder};
-pub use connection::{DatabaseKind, DatabasePool, Db};
+pub use connection::{DatabaseKind, DatabasePool, Db, PoolConfig};
 pub use expr::{
-    cast, coalesce, col, concat, len, lower, ltrim, rtrim, string_agg, substr, trim, upper, val,
-    Expr, Func, SqlType, VarcharLen,
+    Expr, Func, SqlType, VarcharLen, cast, coalesce, col, concat, len, lower, ltrim, rtrim,
+    string_agg, substr, trim, upper, val,
 };
-pub use facade::{compile_raw_placeholders, IntoRawBinds, RawQueryBuilder, DB};
+pub use facade::{DB, IntoRawBinds, RawQueryBuilder, compile_raw_placeholders};
 pub use factory::{Factory, FactoryBuilder, HasFactory};
 pub use faker::Faker;
 pub use model::{IntoForeignKey, Model};
-pub use native::{batch_load_belongs_to, batch_load_has_many, IntoNativeBind, NativeBind, NativeQueryBuilder};
+pub use native::{
+    IntoNativeBind, NativeBind, NativeQueryBuilder, batch_load_belongs_to, batch_load_has_many,
+};
 pub use observer::{AutoHash, AutoSlug, ModelLifecycle, Observer};
 pub use orm::{CursorPaginator, LengthAwarePaginator, OrmResult, QueryBuilder, RelationFilter};
-pub use row::{serde_helpers as serde, Row};
-pub use seeder::{call_seeder, DatabaseSeeder, Seeder, SeederRegistry};
+pub use row::{Row, serde_helpers as serde};
+pub use seeder::{DatabaseSeeder, Seeder, SeederRegistry, call_seeder};
 pub use transaction::{TableQueryBuilder, Transaction};
 pub use typed::{Column, ColumnValue, Condition, Order};
 
@@ -46,32 +49,35 @@ pub use tokio_postgres;
 /// Re-export struktur modul `database` agar `#[pakem(crate = "::pakem_orm")]` dan
 /// `#[pakem(crate = "::pakem")]` memakai layout path yang identik.
 pub mod database {
+    #[cfg(feature = "any-fallback")]
+    pub use crate::migration;
     pub use crate::{
-        audit, cond, connection, expr, facade, factory, faker, grammar, ident, migration, model,
-        mssql_adapter, native, observer, orm, row, row_decoder, schema, seeder, transaction,
-        typed,
+        audit, cond, connection, expr, facade, factory, faker, grammar, ident, model,
+        mssql_adapter, native, observer, orm, row, row_decoder, schema, seeder, transaction, typed,
     };
 }
 
 pub mod prelude {
     pub use crate::audit::{Audit, AuditLog, AuditRecordBuilder};
     pub use crate::cond::{Compiled, Cond, Ident, Joiner, Op, SubQuery, Value};
-    pub use crate::connection::{DatabaseKind, DatabasePool, Db};
+    pub use crate::connection::{DatabaseKind, DatabasePool, Db, PoolConfig};
     pub use crate::expr::{
-        cast, coalesce, col, concat, len, lower, ltrim, rtrim, substr, trim, upper, val, Expr,
-        Func, SqlType, VarcharLen,
+        Expr, Func, SqlType, VarcharLen, cast, coalesce, col, concat, len, lower, ltrim, rtrim,
+        substr, trim, upper, val,
     };
     pub use crate::facade::DB;
     pub use crate::factory::{Factory, FactoryBuilder, HasFactory};
     pub use crate::faker::Faker;
     pub use crate::model::{IntoForeignKey, Model};
     pub use crate::native::{
-        batch_load_belongs_to, batch_load_has_many, IntoNativeBind, NativeQueryBuilder,
+        IntoNativeBind, NativeQueryBuilder, batch_load_belongs_to, batch_load_has_many,
     };
     pub use crate::observer::{AutoHash, AutoSlug, ModelLifecycle, Observer};
-    pub use crate::orm::{CursorPaginator, LengthAwarePaginator, OrmResult, QueryBuilder, RelationFilter};
+    pub use crate::orm::{
+        CursorPaginator, LengthAwarePaginator, OrmResult, QueryBuilder, RelationFilter,
+    };
     pub use crate::row::Row;
-    pub use crate::seeder::{call_seeder, DatabaseSeeder, Seeder, SeederRegistry};
+    pub use crate::seeder::{DatabaseSeeder, Seeder, SeederRegistry, call_seeder};
     pub use crate::transaction::{TableQueryBuilder, Transaction};
     pub use crate::typed::{Column, ColumnValue, Condition, Order};
     pub use pakem_derive::PakemModel;
@@ -125,5 +131,27 @@ macro_rules! __pakem_if_mysql {
 #[cfg(not(feature = "mysql"))]
 #[macro_export]
 macro_rules! __pakem_if_mysql {
+    ($($tt:tt)*) => {};
+}
+
+#[cfg(feature = "any-fallback")]
+#[macro_export]
+macro_rules! __pakem_if_any_fallback {
+    ($($tt:tt)*) => { $($tt)* };
+}
+#[cfg(not(feature = "any-fallback"))]
+#[macro_export]
+macro_rules! __pakem_if_any_fallback {
+    ($($tt:tt)*) => {};
+}
+
+#[cfg(not(feature = "any-fallback"))]
+#[macro_export]
+macro_rules! __pakem_if_not_any_fallback {
+    ($($tt:tt)*) => { $($tt)* };
+}
+#[cfg(feature = "any-fallback")]
+#[macro_export]
+macro_rules! __pakem_if_not_any_fallback {
     ($($tt:tt)*) => {};
 }

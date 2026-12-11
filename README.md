@@ -1,5 +1,9 @@
 # `pakem-orm`
 
+[![Crates.io](https://img.shields.io/crates/v/pakem-orm.svg)](https://crates.io/crates/pakem-orm)
+[![CI](https://github.com/pakem-rs/pakem-orm/actions/workflows/ci.yml/badge.svg)](https://github.com/pakem-rs/pakem-orm/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-amber.svg)](LICENSE)
+
 Standalone native async ORM for Rust — **Productivity · Performance · Safety · Simplicity**, without any web framework dependencies.
 
 Supports **SQLite**, **PostgreSQL** (`postgres` & `pg-fast`), **MySQL**, and **Microsoft SQL Server / MSSQL** (`mssql` pure-Rust TDS 7.3+ via `tiberius`, without ODBC).
@@ -26,8 +30,8 @@ Supports **SQLite**, **PostgreSQL** (`postgres` & `pg-fast`), **MySQL**, and **M
 
 ```toml
 [dependencies]
-pakem-orm = { version = "0.4.0", features = ["sqlite", "postgres", "mssql"] }
-pakem-derive = "1.3.0"
+pakem-orm = { version = "0.5.0", features = ["sqlite", "postgres", "mssql"] }
+pakem-derive = "1.3.2"
 serde = { version = "1", features = ["derive"] }
 ```
 
@@ -38,7 +42,18 @@ serde = { version = "1", features = ["derive"] }
 | `pg-fast` | PostgreSQL + `tokio-postgres` pipelined fast path |
 | `mysql` | MySQL / MariaDB via `sqlx/mysql` |
 | `mssql` | Pure-Rust MSSQL TDS 7.3+ via `tiberius` + `bb8-tiberius` |
+| `any-fallback` | Opt-in legacy `sqlx::Any` fallback (`Pool<Any>`); mati secara bawaan sejak `0.5.0` |
 | `all` | Enables `sqlite`, `postgres`, `mysql`, and `mssql` |
+
+### Teruji pada
+
+| Database | Versi / Image | Status CI & Cara Menjalankan |
+| --- | --- | --- |
+| SQLite | `3.x` (in-memory) | Otomatis di `cargo test` & CI |
+| MySQL | `mysql:8.4` | `docker compose --profile test-db up -d mysql` + `--features mysql-tests -- --ignored` |
+| MariaDB | `mariadb:11.7` | `docker compose --profile test-db up -d mariadb` + `--features mysql-tests -- --ignored` |
+| PostgreSQL | `postgres:17` | `docker compose --profile test-db up -d postgres` + `--features pg-tests -- --ignored` |
+| SQL Server | `mcr.microsoft.com/mssql/server:2022-latest` | `docker compose --profile test-db up -d mssql` + `--features mssql-tests -- --ignored` |
 
 ---
 

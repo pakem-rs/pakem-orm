@@ -100,9 +100,7 @@ impl<M: Model + Send + Sync + 'static, F: Factory<M>> FactoryBuilder<M, F> {
 
     /// Menghasilkan kumpulan objek model in-memory (tanpa menyentuh database)
     pub fn make(&self) -> Vec<M> {
-        (0..self.count)
-            .map(|_| self.make_one())
-            .collect()
+        (0..self.count).map(|_| self.make_one()).collect()
     }
 
     /// Menyimpan 1 record ke database dan mengembalikan model yang sudah memiliki ID

@@ -1,3 +1,4 @@
+#[cfg(feature = "any-fallback")]
 use sqlx::any::AnyRow;
 use sqlx::{Error, Row};
 
@@ -5,11 +6,13 @@ use sqlx::{Error, Row};
 /// - `NULL` -> `""` (aman untuk field `String` non-`Option`)
 /// - `TEXT` / `BLOB` -> `String::from_utf8_lossy`
 /// - `INT` / `BIGINT` / `FLOAT` / `DOUBLE` / `DECIMAL` -> `.to_string()`
+#[cfg(feature = "any-fallback")]
 pub fn try_get_string_lenient(row: &AnyRow, col: &str) -> Result<String, Error> {
     Ok(try_get_opt_string_lenient(row, col)?.unwrap_or_default())
 }
 
 /// Versi `Option<String>` dari [`try_get_string_lenient`] (menjaga nilai `NULL` tetap `None`).
+#[cfg(feature = "any-fallback")]
 pub fn try_get_opt_string_lenient(row: &AnyRow, col: &str) -> Result<Option<String>, Error> {
     if let Ok(opt) = row.try_get::<Option<String>, _>(col) {
         return Ok(opt);
@@ -35,11 +38,13 @@ pub fn try_get_opt_string_lenient(row: &AnyRow, col: &str) -> Result<Option<Stri
 /// Membaca kolom integer `i64` secara toleran:
 /// - `NULL` -> `0` (aman untuk field `i64` non-`Option`)
 /// - `BIGINT UNSIGNED` / `INT` 32-bit / `DOUBLE` / string numerik -> `i64`
+#[cfg(feature = "any-fallback")]
 pub fn try_get_i64_lenient(row: &AnyRow, col: &str) -> Result<i64, Error> {
     Ok(try_get_opt_i64_lenient(row, col)?.unwrap_or(0))
 }
 
 /// Versi `Option<i64>` dari [`try_get_i64_lenient`].
+#[cfg(feature = "any-fallback")]
 pub fn try_get_opt_i64_lenient(row: &AnyRow, col: &str) -> Result<Option<i64>, Error> {
     if let Ok(opt) = row.try_get::<Option<i64>, _>(col) {
         return Ok(opt);
@@ -58,11 +63,13 @@ pub fn try_get_opt_i64_lenient(row: &AnyRow, col: &str) -> Result<Option<i64>, E
 }
 
 /// Membaca kolom integer `i32` secara toleran (`NULL` -> `0`).
+#[cfg(feature = "any-fallback")]
 pub fn try_get_i32_lenient(row: &AnyRow, col: &str) -> Result<i32, Error> {
     Ok(try_get_opt_i32_lenient(row, col)?.unwrap_or(0))
 }
 
 /// Versi `Option<i32>` dari [`try_get_i32_lenient`].
+#[cfg(feature = "any-fallback")]
 pub fn try_get_opt_i32_lenient(row: &AnyRow, col: &str) -> Result<Option<i32>, Error> {
     if let Ok(opt) = row.try_get::<Option<i32>, _>(col) {
         return Ok(opt);
@@ -81,11 +88,13 @@ pub fn try_get_opt_i32_lenient(row: &AnyRow, col: &str) -> Result<Option<i32>, E
 }
 
 /// Membaca kolom `bool` secara toleran (`NULL` -> `false`, mendukung `TINYINT(1)` / `0` / `1`).
+#[cfg(feature = "any-fallback")]
 pub fn try_get_bool_lenient(row: &AnyRow, col: &str) -> Result<bool, Error> {
     Ok(try_get_opt_bool_lenient(row, col)?.unwrap_or(false))
 }
 
 /// Versi `Option<bool>` dari [`try_get_bool_lenient`].
+#[cfg(feature = "any-fallback")]
 pub fn try_get_opt_bool_lenient(row: &AnyRow, col: &str) -> Result<Option<bool>, Error> {
     if let Ok(opt) = row.try_get::<Option<bool>, _>(col) {
         return Ok(opt);
@@ -107,11 +116,13 @@ pub fn try_get_opt_bool_lenient(row: &AnyRow, col: &str) -> Result<Option<bool>,
 }
 
 /// Membaca kolom `f64` secara toleran (`NULL` -> `0.0`, mendukung integer/string/decimal bytes).
+#[cfg(feature = "any-fallback")]
 pub fn try_get_f64_lenient(row: &AnyRow, col: &str) -> Result<f64, Error> {
     Ok(try_get_opt_f64_lenient(row, col)?.unwrap_or(0.0))
 }
 
 /// Versi `Option<f64>` dari [`try_get_f64_lenient`].
+#[cfg(feature = "any-fallback")]
 pub fn try_get_opt_f64_lenient(row: &AnyRow, col: &str) -> Result<Option<f64>, Error> {
     if let Ok(opt) = row.try_get::<Option<f64>, _>(col) {
         return Ok(opt);
@@ -133,11 +144,13 @@ pub fn try_get_opt_f64_lenient(row: &AnyRow, col: &str) -> Result<Option<f64>, E
 }
 
 /// Membaca kolom BLOB / biner `Vec<u8>` secara toleran (`NULL` -> `vec![]`).
+#[cfg(feature = "any-fallback")]
 pub fn try_get_bytes_lenient(row: &AnyRow, col: &str) -> Result<Vec<u8>, Error> {
     Ok(try_get_opt_bytes_lenient(row, col)?.unwrap_or_default())
 }
 
 /// Versi `Option<Vec<u8>>` dari [`try_get_bytes_lenient`] (`NULL` -> `None`).
+#[cfg(feature = "any-fallback")]
 pub fn try_get_opt_bytes_lenient(row: &AnyRow, col: &str) -> Result<Option<Vec<u8>>, Error> {
     if let Ok(opt) = row.try_get::<Option<Vec<u8>>, _>(col) {
         return Ok(opt);
@@ -149,7 +162,10 @@ pub fn try_get_opt_bytes_lenient(row: &AnyRow, col: &str) -> Result<Option<Vec<u
 }
 
 #[cfg(feature = "mysql")]
-pub fn try_get_mysql_string_lenient(row: &sqlx::mysql::MySqlRow, col: &str) -> Result<String, Error> {
+pub fn try_get_mysql_string_lenient(
+    row: &sqlx::mysql::MySqlRow,
+    col: &str,
+) -> Result<String, Error> {
     Ok(try_get_mysql_opt_string_lenient(row, col)?.unwrap_or_default())
 }
 
@@ -215,12 +231,10 @@ pub fn try_get_mysql_opt_i64_lenient(
     }
     if let Ok(opt) = row.try_get::<Option<u64>, _>(col) {
         return match opt {
-            Some(v) => i64::try_from(v)
-                .map(Some)
-                .map_err(|e| Error::ColumnDecode {
-                    index: col.to_string(),
-                    source: Box::new(e),
-                }),
+            Some(v) => i64::try_from(v).map(Some).map_err(|e| Error::ColumnDecode {
+                index: col.to_string(),
+                source: Box::new(e),
+            }),
             None => Ok(None),
         };
     }
@@ -367,7 +381,11 @@ pub fn try_mysql_row_to_json(row: &sqlx::mysql::MySqlRow) -> Result<serde_json::
         if map.contains_key(name) {
             return Err(Error::ColumnDecode {
                 index: name.to_string(),
-                source: format!("Kolom duplikat '{}' pada hasil query; gunakan alias AS", name).into(),
+                source: format!(
+                    "Kolom duplikat '{}' pada hasil query; gunakan alias AS",
+                    name
+                )
+                .into(),
             });
         }
         let type_name = col.type_info().name().to_ascii_uppercase();
@@ -411,10 +429,16 @@ pub fn try_mysql_row_to_json(row: &sqlx::mysql::MySqlRow) -> Result<serde_json::
                 .map(|d| serde_json::Value::String(d.format("%Y-%m-%d").to_string()))
                 .unwrap_or(serde_json::Value::Null),
             "TIME" => row
-                .try_get::<Option<chrono::NaiveTime>, _>(idx)
+                .try_get::<Option<String>, _>(idx)
                 .ok()
                 .flatten()
-                .map(|t| serde_json::Value::String(t.format("%H:%M:%S").to_string()))
+                .or_else(|| {
+                    row.try_get::<Option<chrono::NaiveTime>, _>(idx)
+                        .ok()
+                        .flatten()
+                        .map(|t| t.format("%H:%M:%S").to_string())
+                })
+                .map(serde_json::Value::String)
                 .unwrap_or(serde_json::Value::Null),
             "DATETIME" => row
                 .try_get::<Option<chrono::NaiveDateTime>, _>(idx)
@@ -439,18 +463,22 @@ pub fn try_mysql_row_to_json(row: &sqlx::mysql::MySqlRow) -> Result<serde_json::
                 .ok()
                 .flatten()
                 .unwrap_or(serde_json::Value::Null),
+            "CHAR" | "VARCHAR" | "TINYTEXT" | "TEXT" | "MEDIUMTEXT" | "LONGTEXT" | "ENUM"
+            | "SET" => row
+                .try_get::<Option<String>, _>(idx)
+                .ok()
+                .flatten()
+                .map(serde_json::Value::String)
+                .unwrap_or(serde_json::Value::Null),
             _ => {
-                if let Ok(opt_s) = row.try_get::<Option<String>, _>(idx) {
-                    opt_s
-                        .map(serde_json::Value::String)
-                        .unwrap_or(serde_json::Value::Null)
-                } else if let Ok(opt_b) = row.try_get::<Option<Vec<u8>>, _>(idx) {
-                    opt_b
-                        .map(|b| serde_json::Value::String(crate::row::encode_base64(&b)))
-                        .unwrap_or(serde_json::Value::Null)
-                } else {
-                    serde_json::Value::Null
-                }
+                return Err(Error::ColumnDecode {
+                    index: name.to_string(),
+                    source: format!(
+                        "kolom \"{}\": tipe MySQL {} tidak didukung oleh dekoder Pakem",
+                        name, type_name
+                    )
+                    .into(),
+                });
             }
         };
         map.insert(name.to_string(), val);
@@ -467,7 +495,11 @@ pub fn try_pg_row_to_json(row: &sqlx::postgres::PgRow) -> Result<serde_json::Val
         if map.contains_key(name) {
             return Err(Error::ColumnDecode {
                 index: name.to_string(),
-                source: format!("Kolom duplikat '{}' pada hasil query; gunakan alias AS", name).into(),
+                source: format!(
+                    "Kolom duplikat '{}' pada hasil query; gunakan alias AS",
+                    name
+                )
+                .into(),
             });
         }
         let type_name = col.type_info().name().to_ascii_uppercase();
@@ -523,10 +555,16 @@ pub fn try_pg_row_to_json(row: &sqlx::postgres::PgRow) -> Result<serde_json::Val
                 .map(|d| serde_json::Value::String(d.format("%Y-%m-%d").to_string()))
                 .unwrap_or(serde_json::Value::Null),
             "TIME" => row
-                .try_get::<Option<chrono::NaiveTime>, _>(idx)
+                .try_get::<Option<String>, _>(idx)
                 .ok()
                 .flatten()
-                .map(|t| serde_json::Value::String(t.format("%H:%M:%S").to_string()))
+                .or_else(|| {
+                    row.try_get::<Option<chrono::NaiveTime>, _>(idx)
+                        .ok()
+                        .flatten()
+                        .map(|t| t.format("%H:%M:%S").to_string())
+                })
+                .map(serde_json::Value::String)
                 .unwrap_or(serde_json::Value::Null),
             "TIMESTAMP" => row
                 .try_get::<Option<chrono::NaiveDateTime>, _>(idx)
@@ -557,12 +595,22 @@ pub fn try_pg_row_to_json(row: &sqlx::postgres::PgRow) -> Result<serde_json::Val
                 .ok()
                 .flatten()
                 .unwrap_or(serde_json::Value::Null),
-            _ => row
+            "TEXT" | "VARCHAR" | "BPCHAR" | "CHAR" | "NAME" | "CITEXT" | "UNKNOWN" => row
                 .try_get::<Option<String>, _>(idx)
                 .ok()
                 .flatten()
                 .map(serde_json::Value::String)
                 .unwrap_or(serde_json::Value::Null),
+            _ => {
+                return Err(Error::ColumnDecode {
+                    index: name.to_string(),
+                    source: format!(
+                        "kolom \"{}\": tipe PostgreSQL {} tidak bisa dibaca sebagai teks/JSON secara langsung",
+                        name, type_name
+                    )
+                    .into(),
+                });
+            }
         };
         map.insert(name.to_string(), val);
     }
@@ -578,7 +626,11 @@ pub fn try_sqlite_row_to_json(row: &sqlx::sqlite::SqliteRow) -> Result<serde_jso
         if map.contains_key(name) {
             return Err(Error::ColumnDecode {
                 index: name.to_string(),
-                source: format!("Kolom duplikat '{}' pada hasil query; gunakan alias AS", name).into(),
+                source: format!(
+                    "Kolom duplikat '{}' pada hasil query; gunakan alias AS",
+                    name
+                )
+                .into(),
             });
         }
         let val = if let Ok(opt_i) = row.try_get::<Option<i64>, _>(idx) {
@@ -635,10 +687,7 @@ pub fn try_get_sqlite_opt_string_lenient(
 }
 
 #[cfg(feature = "sqlite")]
-pub fn try_get_sqlite_i64_lenient(
-    row: &sqlx::sqlite::SqliteRow,
-    col: &str,
-) -> Result<i64, Error> {
+pub fn try_get_sqlite_i64_lenient(row: &sqlx::sqlite::SqliteRow, col: &str) -> Result<i64, Error> {
     Ok(try_get_sqlite_opt_i64_lenient(row, col)?.unwrap_or(0))
 }
 
@@ -661,10 +710,7 @@ pub fn try_get_sqlite_opt_i64_lenient(
 }
 
 #[cfg(feature = "sqlite")]
-pub fn try_get_sqlite_i32_lenient(
-    row: &sqlx::sqlite::SqliteRow,
-    col: &str,
-) -> Result<i32, Error> {
+pub fn try_get_sqlite_i32_lenient(row: &sqlx::sqlite::SqliteRow, col: &str) -> Result<i32, Error> {
     Ok(try_get_sqlite_opt_i32_lenient(row, col)?.unwrap_or(0))
 }
 
@@ -706,10 +752,7 @@ pub fn try_get_sqlite_opt_bool_lenient(
 }
 
 #[cfg(feature = "sqlite")]
-pub fn try_get_sqlite_f64_lenient(
-    row: &sqlx::sqlite::SqliteRow,
-    col: &str,
-) -> Result<f64, Error> {
+pub fn try_get_sqlite_f64_lenient(row: &sqlx::sqlite::SqliteRow, col: &str) -> Result<f64, Error> {
     Ok(try_get_sqlite_opt_f64_lenient(row, col)?.unwrap_or(0.0))
 }
 
@@ -754,10 +797,7 @@ pub fn try_get_sqlite_opt_bytes_lenient(
 }
 
 #[cfg(feature = "postgres")]
-pub fn try_get_pg_string_lenient(
-    row: &sqlx::postgres::PgRow,
-    col: &str,
-) -> Result<String, Error> {
+pub fn try_get_pg_string_lenient(row: &sqlx::postgres::PgRow, col: &str) -> Result<String, Error> {
     Ok(try_get_pg_opt_string_lenient(row, col)?.unwrap_or_default())
 }
 
@@ -900,10 +940,7 @@ pub fn try_get_pg_opt_f64_lenient(
 }
 
 #[cfg(feature = "postgres")]
-pub fn try_get_pg_bytes_lenient(
-    row: &sqlx::postgres::PgRow,
-    col: &str,
-) -> Result<Vec<u8>, Error> {
+pub fn try_get_pg_bytes_lenient(row: &sqlx::postgres::PgRow, col: &str) -> Result<Vec<u8>, Error> {
     Ok(try_get_pg_opt_bytes_lenient(row, col)?.unwrap_or_default())
 }
 
@@ -919,4 +956,472 @@ pub fn try_get_pg_opt_bytes_lenient(
         return Ok(opt_s.map(|s| s.into_bytes()));
     }
     row.try_get::<Option<Vec<u8>>, _>(col)
+}
+
+fn col_decode_err(col: &str, msg: impl Into<String>) -> Error {
+    Error::ColumnDecode {
+        index: col.to_string(),
+        source: msg.into().into(),
+    }
+}
+
+fn is_mysql_zero_date(s: &str) -> bool {
+    let t = s.trim();
+    t == "0000-00-00" || t.starts_with("0000-00-00 00:00:00")
+}
+
+fn parse_naive_date_str(col: &str, s: &str) -> Result<chrono::NaiveDate, Error> {
+    let t = s.trim();
+    chrono::NaiveDate::parse_from_str(t, "%Y-%m-%d")
+        .or_else(|_| {
+            t.get(..10)
+                .ok_or(())
+                .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").map_err(|_| ()))
+        })
+        .map_err(|_| {
+            col_decode_err(
+                col,
+                format!("kolom \"{col}\": '{t}' tidak bisa dibaca sebagai NaiveDate"),
+            )
+        })
+}
+
+fn parse_naive_datetime_str(col: &str, s: &str) -> Result<chrono::NaiveDateTime, Error> {
+    let t = s.trim();
+    const FMTS: &[&str] = &[
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%dT%H:%M:%S%.fZ",
+        "%Y-%m-%dT%H:%M:%SZ",
+    ];
+    for fmt in FMTS {
+        if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(t, fmt) {
+            return Ok(dt);
+        }
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(t) {
+        return Ok(dt.naive_utc());
+    }
+    Err(col_decode_err(
+        col,
+        format!("kolom \"{col}\": '{t}' tidak bisa dibaca sebagai NaiveDateTime"),
+    ))
+}
+
+fn parse_datetime_utc_str(col: &str, s: &str) -> Result<chrono::DateTime<chrono::Utc>, Error> {
+    let t = s.trim();
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(t) {
+        return Ok(dt.with_timezone(&chrono::Utc));
+    }
+    let naive = parse_naive_datetime_str(col, t)?;
+    Ok(chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(
+        naive,
+        chrono::Utc,
+    ))
+}
+
+macro_rules! maybe_try_get {
+    (true, $row:expr, $col:expr, $ty:ty) => {
+        if let Ok(opt) = $row.try_get::<Option<$ty>, _>($col) {
+            return Ok(opt);
+        }
+    };
+    (false, $row:expr, $col:expr, $ty:ty) => {};
+}
+
+macro_rules! impl_extended_lenient_decoders {
+    (
+        $row_ty:ty,
+        $opt_str_fn:ident,
+        $supports_u64_native:tt,
+        $supports_decimal_native:tt,
+        $supports_chrono_native:tt,
+        $supports_json_native:tt,
+        $fn_u64:ident, $fn_opt_u64:ident,
+        $fn_u32:ident, $fn_opt_u32:ident,
+        $fn_dec:ident, $fn_opt_dec:ident,
+        $fn_date:ident, $fn_opt_date:ident,
+        $fn_dt:ident, $fn_opt_dt:ident,
+        $fn_utc:ident, $fn_opt_utc:ident,
+        $fn_json:ident, $fn_opt_json:ident
+    ) => {
+        pub fn $fn_u64(row: &$row_ty, col: &str) -> Result<u64, Error> {
+            Ok($fn_opt_u64(row, col)?.unwrap_or(0))
+        }
+
+        pub fn $fn_opt_u64(row: &$row_ty, col: &str) -> Result<Option<u64>, Error> {
+            maybe_try_get!($supports_u64_native, row, col, u64);
+            if let Ok(opt) = row.try_get::<Option<i64>, _>(col) {
+                return match opt {
+                    None => Ok(None),
+                    Some(v) => u64::try_from(v).map(Some).map_err(|_| {
+                        col_decode_err(
+                            col,
+                            format!("kolom \"{col}\": nilai negatif {v} tidak bisa dibaca sebagai u64"),
+                        )
+                    }),
+                };
+            }
+            if let Some(s) = $opt_str_fn(row, col)? {
+                let parsed = s.trim().parse::<u64>().map_err(|_| {
+                    col_decode_err(
+                        col,
+                        format!("kolom \"{col}\": '{s}' tidak bisa dibaca sebagai u64"),
+                    )
+                })?;
+                return Ok(Some(parsed));
+            }
+            Ok(None)
+        }
+
+        pub fn $fn_u32(row: &$row_ty, col: &str) -> Result<u32, Error> {
+            Ok($fn_opt_u32(row, col)?.unwrap_or(0))
+        }
+
+        pub fn $fn_opt_u32(row: &$row_ty, col: &str) -> Result<Option<u32>, Error> {
+            match $fn_opt_u64(row, col)? {
+                None => Ok(None),
+                Some(v) => u32::try_from(v).map(Some).map_err(|_| {
+                    col_decode_err(col, format!("kolom \"{col}\": nilai {v} melebihi batas u32"))
+                }),
+            }
+        }
+
+        pub fn $fn_dec(row: &$row_ty, col: &str) -> Result<rust_decimal::Decimal, Error> {
+            $fn_opt_dec(row, col)?.ok_or_else(|| {
+                col_decode_err(
+                    col,
+                    format!("kolom \"{col}\": bernilai NULL, tidak bisa dibaca sebagai Decimal"),
+                )
+            })
+        }
+
+        pub fn $fn_opt_dec(
+            row: &$row_ty,
+            col: &str,
+        ) -> Result<Option<rust_decimal::Decimal>, Error> {
+            maybe_try_get!($supports_decimal_native, row, col, rust_decimal::Decimal);
+            if let Ok(opt_s) = row.try_get::<Option<String>, _>(col) {
+                return match opt_s {
+                    None => Ok(None),
+                    Some(s) => s.trim().parse::<rust_decimal::Decimal>().map(Some).map_err(|_| {
+                        col_decode_err(
+                            col,
+                            format!("kolom \"{col}\": '{s}' tidak bisa dibaca sebagai Decimal"),
+                        )
+                    }),
+                };
+            }
+            if let Ok(opt_i) = row.try_get::<Option<i64>, _>(col) {
+                return Ok(opt_i.map(rust_decimal::Decimal::from));
+            }
+            if let Ok(opt_f) = row.try_get::<Option<f64>, _>(col) {
+                return match opt_f {
+                    None => Ok(None),
+                    Some(f) => rust_decimal::Decimal::try_from(f).map(Some).map_err(|_| {
+                        col_decode_err(
+                            col,
+                            format!("kolom \"{col}\": float {f} tidak bisa dibaca sebagai Decimal"),
+                        )
+                    }),
+                };
+            }
+            Ok(None)
+        }
+
+        pub fn $fn_date(row: &$row_ty, col: &str) -> Result<chrono::NaiveDate, Error> {
+            $fn_opt_date(row, col)?.ok_or_else(|| {
+                col_decode_err(
+                    col,
+                    format!("kolom \"{col}\": bernilai NULL atau zero-date, tidak bisa dibaca sebagai NaiveDate"),
+                )
+            })
+        }
+
+        pub fn $fn_opt_date(row: &$row_ty, col: &str) -> Result<Option<chrono::NaiveDate>, Error> {
+            maybe_try_get!($supports_chrono_native, row, col, chrono::NaiveDate);
+            if let Some(s) = $opt_str_fn(row, col)? {
+                if is_mysql_zero_date(&s) {
+                    eprintln!("⚠️  [pakem-orm] Zero-date pada kolom \"{col}\" dibaca sebagai None");
+                    return Ok(None);
+                }
+                return parse_naive_date_str(col, &s).map(Some);
+            }
+            Ok(None)
+        }
+
+        pub fn $fn_dt(row: &$row_ty, col: &str) -> Result<chrono::NaiveDateTime, Error> {
+            $fn_opt_dt(row, col)?.ok_or_else(|| {
+                col_decode_err(
+                    col,
+                    format!("kolom \"{col}\": bernilai NULL atau zero-datetime, tidak bisa dibaca sebagai NaiveDateTime"),
+                )
+            })
+        }
+
+        pub fn $fn_opt_dt(
+            row: &$row_ty,
+            col: &str,
+        ) -> Result<Option<chrono::NaiveDateTime>, Error> {
+            maybe_try_get!($supports_chrono_native, row, col, chrono::NaiveDateTime);
+            if let Some(s) = $opt_str_fn(row, col)? {
+                if is_mysql_zero_date(&s) {
+                    eprintln!("⚠️  [pakem-orm] Zero-datetime pada kolom \"{col}\" dibaca sebagai None");
+                    return Ok(None);
+                }
+                return parse_naive_datetime_str(col, &s).map(Some);
+            }
+            Ok(None)
+        }
+
+        pub fn $fn_utc(row: &$row_ty, col: &str) -> Result<chrono::DateTime<chrono::Utc>, Error> {
+            $fn_opt_utc(row, col)?.ok_or_else(|| {
+                col_decode_err(
+                    col,
+                    format!("kolom \"{col}\": bernilai NULL, tidak bisa dibaca sebagai DateTime<Utc>"),
+                )
+            })
+        }
+
+        pub fn $fn_opt_utc(
+            row: &$row_ty,
+            col: &str,
+        ) -> Result<Option<chrono::DateTime<chrono::Utc>>, Error> {
+            maybe_try_get!($supports_chrono_native, row, col, chrono::DateTime<chrono::Utc>);
+            if let Some(s) = $opt_str_fn(row, col)? {
+                if is_mysql_zero_date(&s) {
+                    return Ok(None);
+                }
+                return parse_datetime_utc_str(col, &s).map(Some);
+            }
+            Ok(None)
+        }
+
+        pub fn $fn_json(row: &$row_ty, col: &str) -> Result<serde_json::Value, Error> {
+            Ok($fn_opt_json(row, col)?.unwrap_or(serde_json::Value::Null))
+        }
+
+        pub fn $fn_opt_json(
+            row: &$row_ty,
+            col: &str,
+        ) -> Result<Option<serde_json::Value>, Error> {
+            maybe_try_get!($supports_json_native, row, col, serde_json::Value);
+            if let Some(s) = $opt_str_fn(row, col)? {
+                let v = serde_json::from_str::<serde_json::Value>(&s).map_err(|e| {
+                    col_decode_err(col, format!("kolom \"{col}\": JSON tidak valid ({e})"))
+                })?;
+                return Ok(Some(v));
+            }
+            Ok(None)
+        }
+    };
+}
+
+#[cfg(feature = "sqlite")]
+impl_extended_lenient_decoders!(
+    sqlx::sqlite::SqliteRow,
+    try_get_sqlite_opt_string_lenient,
+    false,
+    false,
+    true,
+    false,
+    try_get_sqlite_u64_lenient,
+    try_get_sqlite_opt_u64_lenient,
+    try_get_sqlite_u32_lenient,
+    try_get_sqlite_opt_u32_lenient,
+    try_get_sqlite_decimal_lenient,
+    try_get_sqlite_opt_decimal_lenient,
+    try_get_sqlite_naive_date_lenient,
+    try_get_sqlite_opt_naive_date_lenient,
+    try_get_sqlite_naive_datetime_lenient,
+    try_get_sqlite_opt_naive_datetime_lenient,
+    try_get_sqlite_datetime_utc_lenient,
+    try_get_sqlite_opt_datetime_utc_lenient,
+    try_get_sqlite_json_value_lenient,
+    try_get_sqlite_opt_json_value_lenient
+);
+
+#[cfg(feature = "postgres")]
+impl_extended_lenient_decoders!(
+    sqlx::postgres::PgRow,
+    try_get_pg_opt_string_lenient,
+    false,
+    true,
+    true,
+    true,
+    try_get_pg_u64_lenient,
+    try_get_pg_opt_u64_lenient,
+    try_get_pg_u32_lenient,
+    try_get_pg_opt_u32_lenient,
+    try_get_pg_decimal_lenient,
+    try_get_pg_opt_decimal_lenient,
+    try_get_pg_naive_date_lenient,
+    try_get_pg_opt_naive_date_lenient,
+    try_get_pg_naive_datetime_lenient,
+    try_get_pg_opt_naive_datetime_lenient,
+    try_get_pg_datetime_utc_lenient,
+    try_get_pg_opt_datetime_utc_lenient,
+    try_get_pg_json_value_lenient,
+    try_get_pg_opt_json_value_lenient
+);
+
+#[cfg(feature = "mysql")]
+impl_extended_lenient_decoders!(
+    sqlx::mysql::MySqlRow,
+    try_get_mysql_opt_string_lenient,
+    true,
+    true,
+    true,
+    true,
+    try_get_mysql_u64_lenient,
+    try_get_mysql_opt_u64_lenient,
+    try_get_mysql_u32_lenient,
+    try_get_mysql_opt_u32_lenient,
+    try_get_mysql_decimal_lenient,
+    try_get_mysql_opt_decimal_lenient,
+    try_get_mysql_naive_date_lenient,
+    try_get_mysql_opt_naive_date_lenient,
+    try_get_mysql_naive_datetime_lenient,
+    try_get_mysql_opt_naive_datetime_lenient,
+    try_get_mysql_datetime_utc_lenient,
+    try_get_mysql_opt_datetime_utc_lenient,
+    try_get_mysql_json_value_lenient,
+    try_get_mysql_opt_json_value_lenient
+);
+
+#[cfg(feature = "any-fallback")]
+impl_extended_lenient_decoders!(
+    sqlx::any::AnyRow,
+    try_get_opt_string_lenient,
+    false,
+    false,
+    false,
+    false,
+    try_get_u64_lenient,
+    try_get_opt_u64_lenient,
+    try_get_u32_lenient,
+    try_get_opt_u32_lenient,
+    try_get_decimal_lenient,
+    try_get_opt_decimal_lenient,
+    try_get_naive_date_lenient,
+    try_get_opt_naive_date_lenient,
+    try_get_naive_datetime_lenient,
+    try_get_opt_naive_datetime_lenient,
+    try_get_datetime_utc_lenient,
+    try_get_opt_datetime_utc_lenient,
+    try_get_json_value_lenient,
+    try_get_opt_json_value_lenient
+);
+
+/// Helper untuk mengikat field model Rust bertipe ke `NativeBind` agar `save()` mendukung
+/// `u64`, `u32`, `Decimal`, `NaiveDate`, `NaiveDateTime`, `DateTime<Utc>`, dan `serde_json::Value`.
+pub trait ToModelBind {
+    fn to_model_bind(&self) -> crate::native::NativeBind<'_>;
+}
+
+impl ToModelBind for String {
+    fn to_model_bind(&self) -> crate::native::NativeBind<'_> {
+        crate::native::NativeBind::Str(self.as_str())
+    }
+}
+impl ToModelBind for i64 {
+    fn to_model_bind(&self) -> crate::native::NativeBind<'_> {
+        crate::native::NativeBind::I64(*self)
+    }
+}
+impl ToModelBind for i32 {
+    fn to_model_bind(&self) -> crate::native::NativeBind<'_> {
+        crate::native::NativeBind::I32(*self)
+    }
+}
+impl ToModelBind for i16 {
+    fn to_model_bind(&self) -> crate::native::NativeBind<'_> {
+        crate::native::NativeBind::I32(*self as i32)
+    }
+}
+impl ToModelBind for i8 {
+    fn to_model_bind(&self) -> crate::native::NativeBind<'_> {
+        crate::native::NativeBind::I32(*self as i32)
+    }
+}
+impl ToModelBind for u64 {
+    fn to_model_bind(&self) -> crate::native::NativeBind<'_> {
+        crate::native::NativeBind::U64(*self)
+    }
+}
+impl ToModelBind for u32 {
+    fn to_model_bind(&self) -> crate::native::NativeBind<'_> {
+        crate::native::NativeBind::U64(*self as u64)
+    }
+}
+impl ToModelBind for bool {
+    fn to_model_bind(&self) -> crate::native::NativeBind<'_> {
+        crate::native::NativeBind::Bool(*self)
+    }
+}
+impl ToModelBind for f64 {
+    fn to_model_bind(&self) -> crate::native::NativeBind<'_> {
+        crate::native::NativeBind::F64(*self)
+    }
+}
+impl ToModelBind for f32 {
+    fn to_model_bind(&self) -> crate::native::NativeBind<'_> {
+        crate::native::NativeBind::F64(*self as f64)
+    }
+}
+impl ToModelBind for Vec<u8> {
+    fn to_model_bind(&self) -> crate::native::NativeBind<'_> {
+        crate::native::NativeBind::Bytes(self.as_slice())
+    }
+}
+impl ToModelBind for chrono::NaiveDate {
+    fn to_model_bind(&self) -> crate::native::NativeBind<'_> {
+        crate::native::NativeBind::Date(*self)
+    }
+}
+impl ToModelBind for chrono::NaiveDateTime {
+    fn to_model_bind(&self) -> crate::native::NativeBind<'_> {
+        crate::native::NativeBind::DateTime(*self)
+    }
+}
+impl ToModelBind for chrono::DateTime<chrono::Utc> {
+    fn to_model_bind(&self) -> crate::native::NativeBind<'_> {
+        crate::native::NativeBind::DateTime(self.naive_utc())
+    }
+}
+impl ToModelBind for rust_decimal::Decimal {
+    fn to_model_bind(&self) -> crate::native::NativeBind<'_> {
+        crate::native::NativeBind::Decimal(*self)
+    }
+}
+impl ToModelBind for serde_json::Value {
+    fn to_model_bind(&self) -> crate::native::NativeBind<'_> {
+        crate::native::NativeBind::String(self.to_string())
+    }
+}
+impl ToModelBind for uuid::Uuid {
+    fn to_model_bind(&self) -> crate::native::NativeBind<'_> {
+        crate::native::NativeBind::Uuid(*self)
+    }
+}
+impl<T: ToModelBind> ToModelBind for Option<T> {
+    fn to_model_bind(&self) -> crate::native::NativeBind<'_> {
+        match self {
+            Some(v) => v.to_model_bind(),
+            None => crate::native::NativeBind::Null,
+        }
+    }
+}
+
+pub fn bind_model_fields_to_native<'a, DB: crate::native::NativeBackend>(
+    args: &mut DB::Arguments<'a>,
+    fields: &[&dyn ToModelBind],
+) -> Result<(), Error> {
+    for f in fields {
+        let nb = f.to_model_bind();
+        DB::bind_native(args, &nb)?;
+    }
+    Ok(())
 }

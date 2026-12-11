@@ -1,14 +1,14 @@
+#[cfg(feature = "any-fallback")]
+use crate::cond::values_to_any_args;
 use crate::cond::{
-    build_joins, compile_conditions, compile_conditions_with_base, escape_like, parse_table_ref,
-    values_to_any_args, values_to_native_args, Compiled, Cond, Ident, JoinKind, JoinOn, JoinOnKind,
-    JoinSpec, Joiner,
-    OnRhs, Op, SubQuery, Value,
+    Compiled, Cond, Ident, JoinKind, JoinOn, JoinOnKind, JoinSpec, Joiner, OnRhs, Op, SubQuery,
+    Value, build_joins, compile_conditions, compile_conditions_with_base, escape_like,
+    parse_table_ref, try_values_to_native_args,
 };
 use crate::connection::{DatabaseKind, DatabasePool};
 use crate::expr::Expr;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use sqlx::FromRow;
 use std::marker::PhantomData;
 use std::str::FromStr;
 
@@ -176,7 +176,7 @@ pub struct QueryBuilder<'a, T> {
 
 impl<'a, T> QueryBuilder<'a, T>
 where
-    T: for<'r> FromRow<'r, sqlx::any::AnyRow> + Send + Unpin + serde::de::DeserializeOwned,
+    T: crate::model::ModelAnyRowCompat + Send + Unpin + serde::de::DeserializeOwned,
 {
     pub fn new(pool: &'a DatabasePool, table: &'static str) -> Self {
         Self {
@@ -434,11 +434,7 @@ where
     }
 
     /// Escape hatch statis untuk kondisi JOIN kompleks (`&'static str` mencegah `format!`).
-    pub fn on_raw(
-        mut self,
-        sql: &'static str,
-        binds: impl IntoIterator<Item = Value>,
-    ) -> Self {
+    pub fn on_raw(mut self, sql: &'static str, binds: impl IntoIterator<Item = Value>) -> Self {
         let Some(last) = self.joins.last_mut() else {
             self.record_error("on_raw() dipanggil sebelum ada join()".to_string());
             return self;
@@ -518,12 +514,7 @@ where
     }
 
     /// Tambahkan kondisi WHERE berbasis `Expr` (`where_expr(trim("p.kode"), "=", val("A"))`).
-    pub fn where_expr(
-        self,
-        left: impl Into<Expr>,
-        operator: &str,
-        right: impl Into<Expr>,
-    ) -> Self {
+    pub fn where_expr(self, left: impl Into<Expr>, operator: &str, right: impl Into<Expr>) -> Self {
         self.push_where_expr(Joiner::And, left, operator, right)
     }
 
@@ -671,11 +662,18 @@ where
     /// Tambahkan ORDER BY bertipe (compile-time checked, mendukung multi-kolom).
     /// Contoh: `User::query(&pool).order_col(User::ID.desc())`
     pub fn order_col(mut self, order: crate::typed::Order<T>) -> Self {
-        self.order_bys.push(format!("{} {}", order.column, order.dir));
+        self.order_bys
+            .push(format!("{} {}", order.column, order.dir));
         self
     }
 
-    fn push_cmp<V: Into<Value>>(mut self, joiner: Joiner, column: &str, operator: &str, value: V) -> Self {
+    fn push_cmp<V: Into<Value>>(
+        mut self,
+        joiner: Joiner,
+        column: &str,
+        operator: &str,
+        value: V,
+    ) -> Self {
         let ident = match self.parse_ident_for_query(column) {
             Ok(id) => id,
             Err(e) => {
@@ -690,7 +688,8 @@ where
                 return self;
             }
         };
-        self.conds.push((joiner, Cond::Cmp(ident, op, value.into())));
+        self.conds
+            .push((joiner, Cond::Cmp(ident, op, value.into())));
         self
     }
 
@@ -802,9 +801,10 @@ where
         max: V2,
     ) -> Self {
         match self.parse_ident_for_query(column) {
-            Ok(ident) => self
-                .conds
-                .push((Joiner::And, Cond::Between(ident, min.into(), max.into(), false))),
+            Ok(ident) => self.conds.push((
+                Joiner::And,
+                Cond::Between(ident, min.into(), max.into(), false),
+            )),
             Err(e) => self.record_error(e),
         }
         self
@@ -907,13 +907,24 @@ where
         );
         self.conds.push((
             Joiner::And,
-            Cond::Exists(Box::new(SubQuery { sql, binds: Vec::new() }), false),
+            Cond::Exists(
+                Box::new(SubQuery {
+                    sql,
+                    binds: Vec::new(),
+                }),
+                false,
+            ),
         ));
         self
     }
 
     /// Varian `where_has` yang juga memfilter `relation_table.deleted_at IS NULL`.
-    pub fn where_has_active(mut self, relation_table: &str, foreign_key: &str, local_key: &str) -> Self {
+    pub fn where_has_active(
+        mut self,
+        relation_table: &str,
+        foreign_key: &str,
+        local_key: &str,
+    ) -> Self {
         if let Err(e) = validate_ident(relation_table, "relation_table")
             .and_then(|_| validate_ident(foreign_key, "foreign_key"))
             .and_then(|_| validate_column_name(local_key, self.allowed_columns))
@@ -927,14 +938,25 @@ where
         );
         self.conds.push((
             Joiner::And,
-            Cond::Exists(Box::new(SubQuery { sql, binds: Vec::new() }), false),
+            Cond::Exists(
+                Box::new(SubQuery {
+                    sql,
+                    binds: Vec::new(),
+                }),
+                false,
+            ),
         ));
         self
     }
 
     /// Tambahkan klausa WHERE NOT EXISTS untuk relasi (Laravel: whereDoesntHave).
     /// Contoh: `query.where_doesnt_have("posts", "user_id", "id")`
-    pub fn where_doesnt_have(mut self, relation_table: &str, foreign_key: &str, local_key: &str) -> Self {
+    pub fn where_doesnt_have(
+        mut self,
+        relation_table: &str,
+        foreign_key: &str,
+        local_key: &str,
+    ) -> Self {
         if let Err(e) = validate_ident(relation_table, "relation_table")
             .and_then(|_| validate_ident(foreign_key, "foreign_key"))
             .and_then(|_| validate_column_name(local_key, self.allowed_columns))
@@ -948,13 +970,24 @@ where
         );
         self.conds.push((
             Joiner::And,
-            Cond::Exists(Box::new(SubQuery { sql, binds: Vec::new() }), true),
+            Cond::Exists(
+                Box::new(SubQuery {
+                    sql,
+                    binds: Vec::new(),
+                }),
+                true,
+            ),
         ));
         self
     }
 
     /// Varian `where_doesnt_have` yang memfilter `relation_table.deleted_at IS NULL`.
-    pub fn where_doesnt_have_active(mut self, relation_table: &str, foreign_key: &str, local_key: &str) -> Self {
+    pub fn where_doesnt_have_active(
+        mut self,
+        relation_table: &str,
+        foreign_key: &str,
+        local_key: &str,
+    ) -> Self {
         if let Err(e) = validate_ident(relation_table, "relation_table")
             .and_then(|_| validate_ident(foreign_key, "foreign_key"))
             .and_then(|_| validate_column_name(local_key, self.allowed_columns))
@@ -968,7 +1001,13 @@ where
         );
         self.conds.push((
             Joiner::And,
-            Cond::Exists(Box::new(SubQuery { sql, binds: Vec::new() }), true),
+            Cond::Exists(
+                Box::new(SubQuery {
+                    sql,
+                    binds: Vec::new(),
+                }),
+                true,
+            ),
         ));
         self
     }
@@ -994,18 +1033,12 @@ where
         self
     }
 
-
-
     /// Terapkan filter query secara kondisional jika kondisi bernilai true (Laravel: when)
     pub fn when<F>(self, condition: bool, callback: F) -> Self
     where
         F: FnOnce(Self) -> Self,
     {
-        if condition {
-            callback(self)
-        } else {
-            self
-        }
+        if condition { callback(self) } else { self }
     }
 
     /// Terapkan filter query secara kondisional jika kondisi bernilai false (Laravel: unless)
@@ -1013,11 +1046,7 @@ where
     where
         F: FnOnce(Self) -> Self,
     {
-        if !condition {
-            callback(self)
-        } else {
-            self
-        }
+        if !condition { callback(self) } else { self }
     }
 
     /// Tentukan kolom SELECT kustom atau ekspresi SQL mentah (Laravel: selectRaw)
@@ -1041,8 +1070,10 @@ where
     /// Tambahkan klausa WHERE mentah dengan 1 parameter binding aman (`?`),
     /// mencegah SQL Injection dibanding menyisipkan nilai langsung ke string SQL.
     pub fn where_raw_bind<V: Into<Value>>(mut self, raw_sql: &str, value: V) -> Self {
-        self.conds
-            .push((Joiner::And, Cond::Raw(raw_sql.to_string(), vec![value.into()])));
+        self.conds.push((
+            Joiner::And,
+            Cond::Raw(raw_sql.to_string(), vec![value.into()]),
+        ));
         self
     }
 
@@ -1101,7 +1132,13 @@ where
         self.push_cmp(Joiner::Or, column, "!=", value)
     }
 
-    fn push_where_column(mut self, joiner: Joiner, left: &str, operator: &str, right: &str) -> Self {
+    fn push_where_column(
+        mut self,
+        joiner: Joiner,
+        left: &str,
+        operator: &str,
+        right: &str,
+    ) -> Self {
         let left_ident = match self.parse_ident_for_query(left) {
             Ok(id) => id,
             Err(e) => {
@@ -1176,20 +1213,16 @@ where
         max: V2,
     ) -> Self {
         match self.parse_ident_for_query(column) {
-            Ok(ident) => self
-                .conds
-                .push((Joiner::Or, Cond::Between(ident, min.into(), max.into(), false))),
+            Ok(ident) => self.conds.push((
+                Joiner::Or,
+                Cond::Between(ident, min.into(), max.into(), false),
+            )),
             Err(e) => self.record_error(e),
         }
         self
     }
 
-    fn push_like_escaped(
-        mut self,
-        joiner: Joiner,
-        column: &str,
-        pattern: String,
-    ) -> Self {
+    fn push_like_escaped(mut self, joiner: Joiner, column: &str, pattern: String) -> Self {
         match self.parse_ident_for_query(column) {
             Ok(ident) => self
                 .conds
@@ -1243,7 +1276,9 @@ where
         let mut group = Vec::with_capacity(columns.len());
         for col in columns {
             match self.parse_ident_for_query(col) {
-                Ok(ident) => group.push((Joiner::Or, Cond::LikeEscaped(ident, false, pattern.clone()))),
+                Ok(ident) => {
+                    group.push((Joiner::Or, Cond::LikeEscaped(ident, false, pattern.clone())))
+                }
                 Err(e) => {
                     self.record_error(e);
                     return self;
@@ -1272,9 +1307,10 @@ where
         max: V2,
     ) -> Self {
         match self.parse_ident_for_query(column) {
-            Ok(ident) => self
-                .conds
-                .push((Joiner::And, Cond::Between(ident, min.into(), max.into(), true))),
+            Ok(ident) => self.conds.push((
+                Joiner::And,
+                Cond::Between(ident, min.into(), max.into(), true),
+            )),
             Err(e) => self.record_error(e),
         }
         self
@@ -1283,9 +1319,10 @@ where
     /// Tambahkan klausa WHERE DATE(column) = date (menerima `&str` maupun `chrono::NaiveDate`).
     pub fn where_date(mut self, column: &str, date: impl std::fmt::Display) -> Self {
         match self.parse_ident_for_query(column) {
-            Ok(ident) => self
-                .conds
-                .push((Joiner::And, Cond::DateEq(ident, Value::Text(date.to_string())))),
+            Ok(ident) => self.conds.push((
+                Joiner::And,
+                Cond::DateEq(ident, Value::Text(date.to_string())),
+            )),
             Err(e) => self.record_error(e),
         }
         self
@@ -1294,9 +1331,10 @@ where
     /// Tambahkan klausa OR DATE(column) = date.
     pub fn or_where_date(mut self, column: &str, date: impl std::fmt::Display) -> Self {
         match self.parse_ident_for_query(column) {
-            Ok(ident) => self
-                .conds
-                .push((Joiner::Or, Cond::DateEq(ident, Value::Text(date.to_string())))),
+            Ok(ident) => self.conds.push((
+                Joiner::Or,
+                Cond::DateEq(ident, Value::Text(date.to_string())),
+            )),
             Err(e) => self.record_error(e),
         }
         self
@@ -1338,9 +1376,14 @@ where
         self
     }
 
-    fn push_exists_subquery<S>(mut self, joiner: Joiner, sub: QueryBuilder<'_, S>, negated: bool) -> Self
+    fn push_exists_subquery<S>(
+        mut self,
+        joiner: Joiner,
+        sub: QueryBuilder<'_, S>,
+        negated: bool,
+    ) -> Self
     where
-        S: for<'r> FromRow<'r, sqlx::any::AnyRow> + Send + Unpin + serde::de::DeserializeOwned,
+        S: crate::model::ModelAnyRowCompat + Send + Unpin + serde::de::DeserializeOwned,
     {
         if let Some(err) = sub.validation_error {
             self.record_error(err);
@@ -1363,7 +1406,7 @@ where
     /// `WHERE EXISTS (<subquery>)`
     pub fn where_exists<S>(self, sub: QueryBuilder<'_, S>) -> Self
     where
-        S: for<'r> FromRow<'r, sqlx::any::AnyRow> + Send + Unpin + serde::de::DeserializeOwned,
+        S: crate::model::ModelAnyRowCompat + Send + Unpin + serde::de::DeserializeOwned,
     {
         self.push_exists_subquery(Joiner::And, sub, false)
     }
@@ -1371,7 +1414,7 @@ where
     /// `OR EXISTS (<subquery>)`
     pub fn or_where_exists<S>(self, sub: QueryBuilder<'_, S>) -> Self
     where
-        S: for<'r> FromRow<'r, sqlx::any::AnyRow> + Send + Unpin + serde::de::DeserializeOwned,
+        S: crate::model::ModelAnyRowCompat + Send + Unpin + serde::de::DeserializeOwned,
     {
         self.push_exists_subquery(Joiner::Or, sub, false)
     }
@@ -1379,7 +1422,7 @@ where
     /// `WHERE NOT EXISTS (<subquery>)`
     pub fn where_not_exists<S>(self, sub: QueryBuilder<'_, S>) -> Self
     where
-        S: for<'r> FromRow<'r, sqlx::any::AnyRow> + Send + Unpin + serde::de::DeserializeOwned,
+        S: crate::model::ModelAnyRowCompat + Send + Unpin + serde::de::DeserializeOwned,
     {
         self.push_exists_subquery(Joiner::And, sub, true)
     }
@@ -1387,7 +1430,7 @@ where
     /// `OR NOT EXISTS (<subquery>)`
     pub fn or_where_not_exists<S>(self, sub: QueryBuilder<'_, S>) -> Self
     where
-        S: for<'r> FromRow<'r, sqlx::any::AnyRow> + Send + Unpin + serde::de::DeserializeOwned,
+        S: crate::model::ModelAnyRowCompat + Send + Unpin + serde::de::DeserializeOwned,
     {
         self.push_exists_subquery(Joiner::Or, sub, true)
     }
@@ -1400,7 +1443,7 @@ where
         negated: bool,
     ) -> Self
     where
-        S: for<'r> FromRow<'r, sqlx::any::AnyRow> + Send + Unpin + serde::de::DeserializeOwned,
+        S: crate::model::ModelAnyRowCompat + Send + Unpin + serde::de::DeserializeOwned,
     {
         let ident = match self.parse_ident_for_query(column) {
             Ok(id) => id,
@@ -1431,7 +1474,7 @@ where
     /// `WHERE column IN (<subquery>)`
     pub fn where_in_query<S>(self, column: &str, sub: QueryBuilder<'_, S>) -> Self
     where
-        S: for<'r> FromRow<'r, sqlx::any::AnyRow> + Send + Unpin + serde::de::DeserializeOwned,
+        S: crate::model::ModelAnyRowCompat + Send + Unpin + serde::de::DeserializeOwned,
     {
         self.push_in_subquery(Joiner::And, column, sub, false)
     }
@@ -1439,7 +1482,7 @@ where
     /// `OR column IN (<subquery>)`
     pub fn or_where_in_query<S>(self, column: &str, sub: QueryBuilder<'_, S>) -> Self
     where
-        S: for<'r> FromRow<'r, sqlx::any::AnyRow> + Send + Unpin + serde::de::DeserializeOwned,
+        S: crate::model::ModelAnyRowCompat + Send + Unpin + serde::de::DeserializeOwned,
     {
         self.push_in_subquery(Joiner::Or, column, sub, false)
     }
@@ -1447,7 +1490,7 @@ where
     /// `WHERE column NOT IN (<subquery>)`
     pub fn where_not_in_query<S>(self, column: &str, sub: QueryBuilder<'_, S>) -> Self
     where
-        S: for<'r> FromRow<'r, sqlx::any::AnyRow> + Send + Unpin + serde::de::DeserializeOwned,
+        S: crate::model::ModelAnyRowCompat + Send + Unpin + serde::de::DeserializeOwned,
     {
         self.push_in_subquery(Joiner::And, column, sub, true)
     }
@@ -1475,7 +1518,8 @@ where
             self.record_error(err);
             return self;
         }
-        let compiled = compile_conditions_with_base(&rf.conds, None, Some(relation_table), self.pool.kind);
+        let compiled =
+            compile_conditions_with_base(&rf.conds, None, Some(relation_table), self.pool.kind);
         let mut sql = format!(
             "SELECT 1 FROM {} WHERE {}.{} = {}.{}",
             relation_table,
@@ -1556,7 +1600,14 @@ where
         operator: &str,
         count: i64,
     ) -> Self {
-        self.push_has_count(Joiner::And, relation_table, foreign_key, local_key, operator, count)
+        self.push_has_count(
+            Joiner::And,
+            relation_table,
+            foreign_key,
+            local_key,
+            operator,
+            count,
+        )
     }
 
     /// Versi `OR` dari `has_count`.
@@ -1568,7 +1619,14 @@ where
         operator: &str,
         count: i64,
     ) -> Self {
-        self.push_has_count(Joiner::Or, relation_table, foreign_key, local_key, operator, count)
+        self.push_has_count(
+            Joiner::Or,
+            relation_table,
+            foreign_key,
+            local_key,
+            operator,
+            count,
+        )
     }
 
     /// Terapkan filter secara kondisional jika `opt` adalah `Some(v)`.
@@ -1643,7 +1701,9 @@ where
     /// Tambahkan T-SQL table hint yang diizinkan (`NOLOCK`, `READPAST`, `UPDLOCK`, `ROWLOCK`, `HOLDLOCK`, `NOWAIT`).
     pub fn table_hint(mut self, hint: &'static str) -> Self {
         let upper = hint.trim();
-        let allowed = ["NOLOCK", "READPAST", "UPDLOCK", "ROWLOCK", "HOLDLOCK", "NOWAIT"];
+        let allowed = [
+            "NOLOCK", "READPAST", "UPDLOCK", "ROWLOCK", "HOLDLOCK", "NOWAIT",
+        ];
         if let Some(canon) = allowed.iter().find(|h| h.eq_ignore_ascii_case(upper)) {
             if !self.table_hints.contains(canon) {
                 self.table_hints.push(*canon);
@@ -1657,7 +1717,7 @@ where
     /// Tambahkan Common Table Expression (`WITH alias AS (...)`) sebelum SELECT utama.
     pub fn with_cte<U>(mut self, alias: &str, subquery: QueryBuilder<'_, U>) -> Self
     where
-        U: for<'r> FromRow<'r, sqlx::any::AnyRow> + Send + Unpin + serde::de::DeserializeOwned,
+        U: crate::model::ModelAnyRowCompat + Send + Unpin + serde::de::DeserializeOwned,
     {
         if let Err(e) = subquery.check_valid() {
             self.record_error(e.to_string());
@@ -1676,7 +1736,7 @@ where
     /// Tambahkan `OUTER APPLY (subquery) AS alias` (MSSQL) atau `LEFT JOIN LATERAL` (dialek lain).
     pub fn outer_apply_sub<U>(self, subquery: QueryBuilder<'_, U>, alias: &str) -> Self
     where
-        U: for<'r> FromRow<'r, sqlx::any::AnyRow> + Send + Unpin + serde::de::DeserializeOwned,
+        U: crate::model::ModelAnyRowCompat + Send + Unpin + serde::de::DeserializeOwned,
     {
         self.push_apply_sub(true, subquery, alias)
     }
@@ -1684,7 +1744,7 @@ where
     /// Tambahkan `CROSS APPLY (subquery) AS alias` (MSSQL) atau `CROSS JOIN LATERAL` (dialek lain).
     pub fn cross_apply_sub<U>(self, subquery: QueryBuilder<'_, U>, alias: &str) -> Self
     where
-        U: for<'r> FromRow<'r, sqlx::any::AnyRow> + Send + Unpin + serde::de::DeserializeOwned,
+        U: crate::model::ModelAnyRowCompat + Send + Unpin + serde::de::DeserializeOwned,
     {
         self.push_apply_sub(false, subquery, alias)
     }
@@ -1696,7 +1756,7 @@ where
         alias: &str,
     ) -> Self
     where
-        U: for<'r> FromRow<'r, sqlx::any::AnyRow> + Send + Unpin + serde::de::DeserializeOwned,
+        U: crate::model::ModelAnyRowCompat + Send + Unpin + serde::de::DeserializeOwned,
     {
         if let Err(e) = subquery.check_valid() {
             self.record_error(e.to_string());
@@ -1727,15 +1787,17 @@ where
     pub async fn increment(self, column: &str, amount: i64) -> Result<u64, sqlx::Error> {
         self.check_valid()?;
         self.reject_join_mutation("increment")?;
-        validate_column_name(column, self.allowed_columns)
-            .map_err(sqlx::Error::Protocol)?;
+        validate_column_name(column, self.allowed_columns).map_err(sqlx::Error::Protocol)?;
         let compiled = self.compile_where(true);
         let where_clause = if compiled.sql.is_empty() {
             String::new()
         } else {
             format!(" WHERE {}", compiled.sql)
         };
-        let sql = format!("UPDATE {} SET {} = {} + ?{}", self.table, column, column, where_clause);
+        let sql = format!(
+            "UPDATE {} SET {} = {} + ?{}",
+            self.table, column, column, where_clause
+        );
         let sql = self.pool.prepare_sql(&sql);
         let mut all_binds = Vec::with_capacity(1 + compiled.binds.len());
         all_binds.push(Value::Int(amount));
@@ -1747,15 +1809,17 @@ where
     pub async fn decrement(self, column: &str, amount: i64) -> Result<u64, sqlx::Error> {
         self.check_valid()?;
         self.reject_join_mutation("decrement")?;
-        validate_column_name(column, self.allowed_columns)
-            .map_err(sqlx::Error::Protocol)?;
+        validate_column_name(column, self.allowed_columns).map_err(sqlx::Error::Protocol)?;
         let compiled = self.compile_where(true);
         let where_clause = if compiled.sql.is_empty() {
             String::new()
         } else {
             format!(" WHERE {}", compiled.sql)
         };
-        let sql = format!("UPDATE {} SET {} = {} - ?{}", self.table, column, column, where_clause);
+        let sql = format!(
+            "UPDATE {} SET {} = {} - ?{}",
+            self.table, column, column, where_clause
+        );
         let sql = self.pool.prepare_sql(&sql);
         let mut all_binds = Vec::with_capacity(1 + compiled.binds.len());
         all_binds.push(Value::Int(amount));
@@ -1773,7 +1837,10 @@ where
         } else {
             format!(" WHERE {}", compiled.sql)
         };
-        let sql = format!("UPDATE {} SET deleted_at = NULL{}", self.table, where_clause);
+        let sql = format!(
+            "UPDATE {} SET deleted_at = NULL{}",
+            self.table, where_clause
+        );
         let prepared_sql = self.pool.prepare_sql(&sql);
         exec_native(self.pool, &prepared_sql, &compiled.binds).await
     }
@@ -1781,8 +1848,7 @@ where
     /// Ambil satu kolom tertentu sebagai Vec<String> (Laravel: pluck)
     pub async fn pluck_strings(mut self, column: &str) -> Result<Vec<String>, sqlx::Error> {
         self.check_valid()?;
-        validate_column_name(column, self.allowed_columns)
-            .map_err(sqlx::Error::Protocol)?;
+        validate_column_name(column, self.allowed_columns).map_err(sqlx::Error::Protocol)?;
         let col = if !self.joins.is_empty() && !column.contains('.') {
             format!("{}.{}", self.base_ref(), column)
         } else {
@@ -1821,7 +1887,8 @@ where
         }
         let compiled = self.compile_select();
         if self.pool.kind == crate::connection::DatabaseKind::Mssql {
-            let mut items = crate::mssql_adapter::query_models::<T>(self.pool, &compiled.sql).await?;
+            let mut items =
+                crate::mssql_adapter::query_models::<T>(self.pool, &compiled.sql).await?;
             for relation in self.eager_with {
                 T::eager_load(&relation, &mut items, self.pool).await?;
             }
@@ -1885,59 +1952,16 @@ where
             .map(|(k, v)| (k.as_ref().to_string(), v.to_string()))
             .collect();
         for pair in &pairs {
-            validate_column_name(&pair.0, allowed_columns)
-                .map_err(sqlx::Error::Protocol)?;
+            validate_column_name(&pair.0, allowed_columns).map_err(sqlx::Error::Protocol)?;
         }
 
         if pairs.is_empty() {
-            return Err(sqlx::Error::Decode("No fields provided for first_or_create".into()));
+            return Err(sqlx::Error::Decode(
+                "No fields provided for first_or_create".into(),
+            ));
         }
 
-        let keys: Vec<String> = pairs.iter().map(|p| p.0.clone()).collect();
-        let placeholders = vec!["?"; keys.len()].join(", ");
-        let supports_returning = matches!(
-            pool.kind,
-            DatabaseKind::Postgres | DatabaseKind::Sqlite
-        );
-
-        let pk = if supports_returning {
-            let sql = format!(
-                "INSERT INTO {} ({}) VALUES ({}) RETURNING id",
-                table,
-                keys.join(", "),
-                placeholders
-            );
-            let prepared_sql = pool.prepare_sql(&sql);
-            let mut query = sqlx::query_as::<_, (i64,)>(&prepared_sql);
-            for pair in &pairs {
-                query = query.bind(&pair.1);
-            }
-            let row = query.fetch_one(&pool.pool).await?;
-            row.0
-        } else {
-            let sql = format!(
-                "INSERT INTO {} ({}) VALUES ({})",
-                table,
-                keys.join(", "),
-                placeholders
-            );
-            let prepared_sql = pool.prepare_sql(&sql);
-            let mut conn = pool.pool.acquire().await?;
-            let mut query = sqlx::query(&prepared_sql);
-            for pair in &pairs {
-                query = query.bind(&pair.1);
-            }
-            let res = query.execute(&mut *conn).await?;
-            if let Some(inserted_id) = res.last_insert_id() {
-                inserted_id
-            } else {
-                let row: (i64,) = sqlx::query_as("SELECT CAST(LAST_INSERT_ID() AS SIGNED)")
-                    .fetch_one(&mut *conn)
-                    .await?;
-                row.0
-            }
-        };
-
+        let pk = insert_pairs_get_id(pool, table, &pairs).await?;
         T::find(pool, pk).await
     }
 
@@ -1961,8 +1985,7 @@ where
             .map(|(k, v)| (k.as_ref().to_string(), v.to_string()))
             .collect();
         for pair in &pairs {
-            validate_column_name(&pair.0, allowed_columns)
-                .map_err(sqlx::Error::Protocol)?;
+            validate_column_name(&pair.0, allowed_columns).map_err(sqlx::Error::Protocol)?;
         }
 
         if let Some(existing) = self.first().await? {
@@ -1974,62 +1997,14 @@ where
             }
             T::find(pool, pk).await
         } else {
-            let keys: Vec<String> = pairs.iter().map(|p| p.0.clone()).collect();
-            let placeholders = vec!["?"; keys.len()].join(", ");
-            let supports_returning = matches!(
-                pool.kind,
-                DatabaseKind::Postgres | DatabaseKind::Sqlite
-            );
-
-            let pk = if supports_returning {
-                let sql = format!(
-                    "INSERT INTO {} ({}) VALUES ({}) RETURNING id",
-                    table,
-                    keys.join(", "),
-                    placeholders
-                );
-                let prepared_sql = pool.prepare_sql(&sql);
-                let mut query = sqlx::query_as::<_, (i64,)>(&prepared_sql);
-                for pair in &pairs {
-                    query = query.bind(&pair.1);
-                }
-                let row = query.fetch_one(&pool.pool).await?;
-                row.0
-            } else {
-                let sql = format!(
-                    "INSERT INTO {} ({}) VALUES ({})",
-                    table,
-                    keys.join(", "),
-                    placeholders
-                );
-                let prepared_sql = pool.prepare_sql(&sql);
-                let mut conn = pool.pool.acquire().await?;
-                let mut query = sqlx::query(&prepared_sql);
-                for pair in &pairs {
-                    query = query.bind(&pair.1);
-                }
-                let res = query.execute(&mut *conn).await?;
-                if let Some(inserted_id) = res.last_insert_id() {
-                    inserted_id
-                } else {
-                    let row: (i64,) = sqlx::query_as("SELECT CAST(LAST_INSERT_ID() AS SIGNED)")
-                        .fetch_one(&mut *conn)
-                        .await?;
-                    row.0
-                }
-            };
-
+            let pk = insert_pairs_get_id(pool, table, &pairs).await?;
             T::find(pool, pk).await
         }
     }
 
     /// Memproses data dalam potongan batch secara bertahap (Laravel: chunk).
     /// Sangat ramah memori (RAM-efficient) saat memproses data berjumlah besar.
-    pub async fn chunk<F, Fut>(
-        self,
-        chunk_size: usize,
-        mut callback: F,
-    ) -> Result<(), sqlx::Error>
+    pub async fn chunk<F, Fut>(self, chunk_size: usize, mut callback: F) -> Result<(), sqlx::Error>
     where
         T: crate::model::Model,
         F: FnMut(Vec<T>) -> Fut,
@@ -2097,8 +2072,7 @@ where
             return Ok(0);
         }
         for pair in &pairs {
-            validate_column_name(&pair.0, self.allowed_columns)
-                .map_err(sqlx::Error::Protocol)?;
+            validate_column_name(&pair.0, self.allowed_columns).map_err(sqlx::Error::Protocol)?;
         }
 
         let set_clause = pairs
@@ -2127,9 +2101,7 @@ where
     where
         T: crate::model::Model,
     {
-        self.first()
-            .await?
-            .ok_or(sqlx::Error::RowNotFound)
+        self.first().await?.ok_or(sqlx::Error::RowNotFound)
     }
 
     /// Ambil record berdasarkan ID atau return Error.
@@ -2155,8 +2127,7 @@ where
     /// Hitung jumlah baris unik berdasarkan kolom tertentu (`COUNT(DISTINCT col)`).
     pub async fn count_distinct(mut self, column: &str) -> Result<i64, sqlx::Error> {
         self.check_valid()?;
-        validate_column_name(column, self.allowed_columns)
-            .map_err(sqlx::Error::Protocol)?;
+        validate_column_name(column, self.allowed_columns).map_err(sqlx::Error::Protocol)?;
         let col = if !self.joins.is_empty() && !column.contains('.') {
             format!("{}.{}", self.base_ref(), column)
         } else {
@@ -2286,8 +2257,9 @@ where
     #[inline]
     fn text_sql_type(&self) -> &'static str {
         match self.pool.kind {
-            crate::connection::DatabaseKind::Sqlite
-            | crate::connection::DatabaseKind::Postgres => "TEXT",
+            crate::connection::DatabaseKind::Sqlite | crate::connection::DatabaseKind::Postgres => {
+                "TEXT"
+            }
             crate::connection::DatabaseKind::MySql => "CHAR",
             crate::connection::DatabaseKind::Mssql => "VARCHAR(MAX)",
         }
@@ -2298,17 +2270,21 @@ where
         match self.pool.kind {
             crate::connection::DatabaseKind::Sqlite => "REAL",
             crate::connection::DatabaseKind::MySql => "DOUBLE",
-            crate::connection::DatabaseKind::Postgres
-            | crate::connection::DatabaseKind::Mssql => "DOUBLE PRECISION",
+            crate::connection::DatabaseKind::Postgres | crate::connection::DatabaseKind::Mssql => {
+                "DOUBLE PRECISION"
+            }
         }
     }
 
     /// Hitung SUM dari sebuah kolom.
     pub async fn sum(mut self, column: &str) -> Result<f64, sqlx::Error> {
         self.check_valid()?;
-        validate_column_name(column, self.allowed_columns)
-            .map_err(sqlx::Error::Protocol)?;
-        self.select = format!("CAST(COALESCE(SUM({}), 0) AS {})", column, self.float64_sql_type());
+        validate_column_name(column, self.allowed_columns).map_err(sqlx::Error::Protocol)?;
+        self.select = format!(
+            "CAST(COALESCE(SUM({}), 0) AS {})",
+            column,
+            self.float64_sql_type()
+        );
         self.select_is_custom = true;
         let compiled = self.compile_select();
         fetch_scalar_native::<f64>(self.pool, &compiled.sql, &compiled.binds).await
@@ -2317,9 +2293,12 @@ where
     /// Hitung AVG dari sebuah kolom.
     pub async fn avg(mut self, column: &str) -> Result<f64, sqlx::Error> {
         self.check_valid()?;
-        validate_column_name(column, self.allowed_columns)
-            .map_err(sqlx::Error::Protocol)?;
-        self.select = format!("CAST(COALESCE(AVG({}), 0) AS {})", column, self.float64_sql_type());
+        validate_column_name(column, self.allowed_columns).map_err(sqlx::Error::Protocol)?;
+        self.select = format!(
+            "CAST(COALESCE(AVG({}), 0) AS {})",
+            column,
+            self.float64_sql_type()
+        );
         self.select_is_custom = true;
         let compiled = self.compile_select();
         fetch_scalar_native::<f64>(self.pool, &compiled.sql, &compiled.binds).await
@@ -2328,8 +2307,7 @@ where
     /// Cari MIN dari sebuah kolom.
     pub async fn min(mut self, column: &str) -> Result<Option<f64>, sqlx::Error> {
         self.check_valid()?;
-        validate_column_name(column, self.allowed_columns)
-            .map_err(sqlx::Error::Protocol)?;
+        validate_column_name(column, self.allowed_columns).map_err(sqlx::Error::Protocol)?;
         self.select = format!("CAST(MIN({}) AS {})", column, self.float64_sql_type());
         self.select_is_custom = true;
         let compiled = self.compile_select();
@@ -2341,8 +2319,7 @@ where
     /// Cari MAX dari sebuah kolom.
     pub async fn max(mut self, column: &str) -> Result<Option<f64>, sqlx::Error> {
         self.check_valid()?;
-        validate_column_name(column, self.allowed_columns)
-            .map_err(sqlx::Error::Protocol)?;
+        validate_column_name(column, self.allowed_columns).map_err(sqlx::Error::Protocol)?;
         self.select = format!("CAST(MAX({}) AS {})", column, self.float64_sql_type());
         self.select_is_custom = true;
         let compiled = self.compile_select();
@@ -2363,7 +2340,8 @@ where
             0 => Err(sqlx::Error::RowNotFound),
             1 => Ok(items.remove(0)),
             _ => Err(sqlx::Error::Protocol(
-                "sole() mengharapkan tepat 1 baris, tetapi ditemukan lebih dari 1 baris".to_string(),
+                "sole() mengharapkan tepat 1 baris, tetapi ditemukan lebih dari 1 baris"
+                    .to_string(),
             )),
         }
     }
@@ -2371,14 +2349,13 @@ where
     /// Ambil satu nilai string dari baris pertama pada kolom tertentu (`None` jika tidak ada atau `NULL`).
     pub async fn value_string(mut self, column: &str) -> Result<Option<String>, sqlx::Error> {
         self.check_valid()?;
-        validate_column_name(column, self.allowed_columns)
-            .map_err(sqlx::Error::Protocol)?;
+        validate_column_name(column, self.allowed_columns).map_err(sqlx::Error::Protocol)?;
         let col = if !self.joins.is_empty() && !column.contains('.') {
             format!("{}.{}", self.base_ref(), column)
         } else {
             column.to_string()
         };
-        self.select = format!("CAST({} AS TEXT)", col);
+        self.select = format!("CAST({} AS {})", col, self.text_sql_type());
         self.select_is_custom = true;
         self.limit = Some(1);
         let compiled = self.compile_select();
@@ -2390,8 +2367,7 @@ where
     /// Ambil satu nilai `i64` dari baris pertama pada kolom tertentu (`None` jika tidak ada atau `NULL`).
     pub async fn value_int(mut self, column: &str) -> Result<Option<i64>, sqlx::Error> {
         self.check_valid()?;
-        validate_column_name(column, self.allowed_columns)
-            .map_err(sqlx::Error::Protocol)?;
+        validate_column_name(column, self.allowed_columns).map_err(sqlx::Error::Protocol)?;
         let col = if !self.joins.is_empty() && !column.contains('.') {
             format!("{}.{}", self.base_ref(), column)
         } else {
@@ -2409,8 +2385,7 @@ where
     /// Ambil satu nilai `f64` dari baris pertama pada kolom tertentu (`None` jika tidak ada atau `NULL`).
     pub async fn value_float(mut self, column: &str) -> Result<Option<f64>, sqlx::Error> {
         self.check_valid()?;
-        validate_column_name(column, self.allowed_columns)
-            .map_err(sqlx::Error::Protocol)?;
+        validate_column_name(column, self.allowed_columns).map_err(sqlx::Error::Protocol)?;
         let col = if !self.joins.is_empty() && !column.contains('.') {
             format!("{}.{}", self.base_ref(), column)
         } else {
@@ -2428,8 +2403,7 @@ where
     /// Ambil satu kolom bertipe `i64` sebagai `Vec<i64>` (Laravel: pluck).
     pub async fn pluck_int(mut self, column: &str) -> Result<Vec<i64>, sqlx::Error> {
         self.check_valid()?;
-        validate_column_name(column, self.allowed_columns)
-            .map_err(sqlx::Error::Protocol)?;
+        validate_column_name(column, self.allowed_columns).map_err(sqlx::Error::Protocol)?;
         let col = if !self.joins.is_empty() && !column.contains('.') {
             format!("{}.{}", self.base_ref(), column)
         } else {
@@ -2446,8 +2420,7 @@ where
     /// Hitung SUM sebagai `i64`.
     pub async fn sum_i64(mut self, column: &str) -> Result<i64, sqlx::Error> {
         self.check_valid()?;
-        validate_column_name(column, self.allowed_columns)
-            .map_err(sqlx::Error::Protocol)?;
+        validate_column_name(column, self.allowed_columns).map_err(sqlx::Error::Protocol)?;
         self.select = format!("COALESCE(SUM({}), 0)", column);
         self.select_is_custom = true;
         let compiled = self.compile_select();
@@ -2457,8 +2430,7 @@ where
     /// Hitung SUM sebagai `Decimal` (presisi tinggi, tanpa kehilangan desimal).
     pub async fn sum_decimal(mut self, column: &str) -> Result<Decimal, sqlx::Error> {
         self.check_valid()?;
-        validate_column_name(column, self.allowed_columns)
-            .map_err(sqlx::Error::Protocol)?;
+        validate_column_name(column, self.allowed_columns).map_err(sqlx::Error::Protocol)?;
         self.select = format!(
             "CAST(COALESCE(SUM({}), 0) AS {})",
             column,
@@ -2467,8 +2439,9 @@ where
         self.select_is_custom = true;
         let compiled = self.compile_select();
         let val = fetch_scalar_native::<String>(self.pool, &compiled.sql, &compiled.binds).await?;
-        Decimal::from_str(val.trim())
-            .map_err(|e| sqlx::Error::Decode(format!("Gagal parse sum_decimal '{}': {}", val, e).into()))
+        Decimal::from_str(val.trim()).map_err(|e| {
+            sqlx::Error::Decode(format!("Gagal parse sum_decimal '{}': {}", val, e).into())
+        })
     }
 
     /// Keyset / Cursor pagination berbasis kolom integer (mis. `"id"`), jauh lebih cepat dari `OFFSET` untuk tabel besar.
@@ -2482,8 +2455,7 @@ where
         T: crate::model::Model + Serialize,
     {
         self.check_valid()?;
-        validate_column_name(cursor_col, self.allowed_columns)
-            .map_err(sqlx::Error::Protocol)?;
+        validate_column_name(cursor_col, self.allowed_columns).map_err(sqlx::Error::Protocol)?;
         let per_page = per_page.max(1);
         if let Some(after) = after_id {
             self = self.where_gt(cursor_col, after);
@@ -2525,8 +2497,7 @@ where
         Fut: std::future::Future<Output = Result<(), sqlx::Error>>,
     {
         self.check_valid()?;
-        validate_column_name(pk, self.allowed_columns)
-            .map_err(sqlx::Error::Protocol)?;
+        validate_column_name(pk, self.allowed_columns).map_err(sqlx::Error::Protocol)?;
         let chunk_size = chunk_size.max(1);
         let col_key = pk.rsplit('.').next().unwrap_or(pk);
         let mut last_id: Option<i64> = None;
@@ -2655,10 +2626,17 @@ where
 
         for (is_outer, alias, sub_sql, sub_binds) in &self.applies {
             if self.pool.kind == crate::connection::DatabaseKind::Mssql {
-                let kw = if *is_outer { "OUTER APPLY" } else { "CROSS APPLY" };
+                let kw = if *is_outer {
+                    "OUTER APPLY"
+                } else {
+                    "CROSS APPLY"
+                };
                 sql.push_str(&format!(" {} ({}) AS {}", kw, sub_sql, alias));
             } else if *is_outer {
-                sql.push_str(&format!(" LEFT JOIN LATERAL ({}) AS {} ON TRUE", sub_sql, alias));
+                sql.push_str(&format!(
+                    " LEFT JOIN LATERAL ({}) AS {} ON TRUE",
+                    sub_sql, alias
+                ));
             } else {
                 sql.push_str(&format!(" CROSS JOIN LATERAL ({}) AS {}", sub_sql, alias));
             }
@@ -2824,11 +2802,54 @@ fn qualify_model_select_clause(clause: &str, base_ref: &str) -> String {
         .join(", ")
 }
 
+async fn insert_pairs_get_id(
+    pool: &DatabasePool,
+    table: &str,
+    pairs: &[(String, String)],
+) -> Result<i64, sqlx::Error> {
+    let keys: Vec<String> = pairs.iter().map(|p| p.0.clone()).collect();
+    let placeholders = vec!["?"; keys.len()].join(", ");
+    let binds: Vec<crate::native::NativeBind<'_>> = pairs
+        .iter()
+        .map(|p| crate::native::NativeBind::Str(p.1.as_str()))
+        .collect();
+    let supports_returning = matches!(pool.kind, DatabaseKind::Postgres | DatabaseKind::Sqlite);
+    if supports_returning {
+        let sql = format!(
+            "INSERT INTO {} ({}) VALUES ({}) RETURNING id",
+            table,
+            keys.join(", "),
+            placeholders
+        );
+        let prepared_sql = pool.prepare_sql(&sql);
+        let rows = crate::facade::execute_raw_rows(pool, &prepared_sql, &binds).await?;
+        let first = rows.first().ok_or(sqlx::Error::RowNotFound)?;
+        first.int("id")
+    } else {
+        let sql = format!(
+            "INSERT INTO {} ({}) VALUES ({})",
+            table,
+            keys.join(", "),
+            placeholders
+        );
+        let prepared_sql = pool.prepare_sql(&sql);
+        let _ = crate::facade::execute_raw_mutation(pool, &prepared_sql, &binds).await?;
+        let rows = crate::facade::execute_raw_rows(
+            pool,
+            "SELECT CAST(LAST_INSERT_ID() AS SIGNED) AS id",
+            &[],
+        )
+        .await?;
+        let first = rows.first().ok_or(sqlx::Error::RowNotFound)?;
+        first.int("id")
+    }
+}
+
 async fn exec_native(pool: &DatabasePool, sql: &str, binds: &[Value]) -> Result<u64, sqlx::Error> {
     #[cfg(feature = "mysql")]
     if pool.kind == crate::connection::DatabaseKind::MySql {
         if let Some(mysql) = pool.mysql() {
-            let res = sqlx::query_with(sql, values_to_native_args::<sqlx::MySql>(binds))
+            let res = sqlx::query_with(sql, try_values_to_native_args::<sqlx::MySql>(binds)?)
                 .execute(mysql)
                 .await?;
             return Ok(res.rows_affected());
@@ -2837,7 +2858,7 @@ async fn exec_native(pool: &DatabasePool, sql: &str, binds: &[Value]) -> Result<
     #[cfg(feature = "postgres")]
     if pool.kind == crate::connection::DatabaseKind::Postgres {
         if let Some(pg) = pool.pg() {
-            let res = sqlx::query_with(sql, values_to_native_args::<sqlx::Postgres>(binds))
+            let res = sqlx::query_with(sql, try_values_to_native_args::<sqlx::Postgres>(binds)?)
                 .execute(pg)
                 .await?;
             return Ok(res.rows_affected());
@@ -2846,16 +2867,21 @@ async fn exec_native(pool: &DatabasePool, sql: &str, binds: &[Value]) -> Result<
     #[cfg(feature = "sqlite")]
     if pool.kind == crate::connection::DatabaseKind::Sqlite {
         if let Some(sqlite) = pool.sqlite() {
-            let res = sqlx::query_with(sql, values_to_native_args::<sqlx::Sqlite>(binds))
+            let res = sqlx::query_with(sql, try_values_to_native_args::<sqlx::Sqlite>(binds)?)
                 .execute(sqlite)
                 .await?;
             return Ok(res.rows_affected());
         }
     }
-    let res = sqlx::query_with(sql, values_to_any_args(binds))
-        .execute(&pool.pool)
-        .await?;
-    Ok(res.rows_affected())
+    #[cfg(feature = "any-fallback")]
+    {
+        let res = sqlx::query_with(sql, values_to_any_args(binds))
+            .execute(&pool.pool)
+            .await?;
+        Ok(res.rows_affected())
+    }
+    #[cfg(not(feature = "any-fallback"))]
+    Err(DatabasePool::no_native_pool_err(pool.kind))
 }
 
 async fn fetch_models_native<T: crate::model::Model>(
@@ -2868,7 +2894,7 @@ async fn fetch_models_native<T: crate::model::Model>(
         if let Some(mysql) = pool.mysql() {
             return sqlx::query_with::<sqlx::MySql, _>(
                 sql,
-                values_to_native_args::<sqlx::MySql>(binds),
+                try_values_to_native_args::<sqlx::MySql>(binds)?,
             )
             .try_map(|row: sqlx::mysql::MySqlRow| T::from_mysql_row(&row))
             .fetch_all(mysql)
@@ -2880,7 +2906,7 @@ async fn fetch_models_native<T: crate::model::Model>(
         if let Some(pg) = pool.pg() {
             return sqlx::query_with::<sqlx::Postgres, _>(
                 sql,
-                values_to_native_args::<sqlx::Postgres>(binds),
+                try_values_to_native_args::<sqlx::Postgres>(binds)?,
             )
             .try_map(|row: sqlx::postgres::PgRow| T::from_pg_row(&row))
             .fetch_all(pg)
@@ -2892,17 +2918,22 @@ async fn fetch_models_native<T: crate::model::Model>(
         if let Some(sqlite) = pool.sqlite() {
             return sqlx::query_with::<sqlx::Sqlite, _>(
                 sql,
-                values_to_native_args::<sqlx::Sqlite>(binds),
+                try_values_to_native_args::<sqlx::Sqlite>(binds)?,
             )
             .try_map(|row: sqlx::sqlite::SqliteRow| T::from_sqlite_row(&row))
             .fetch_all(sqlite)
             .await;
         }
     }
-    sqlx::query_with::<sqlx::Any, _>(sql, values_to_any_args(binds))
-        .try_map(|row: sqlx::any::AnyRow| T::from_any_row(&row))
-        .fetch_all(&pool.pool)
-        .await
+    #[cfg(feature = "any-fallback")]
+    {
+        return sqlx::query_with::<sqlx::Any, _>(sql, values_to_any_args(binds))
+            .try_map(|row: sqlx::any::AnyRow| T::from_any_row(&row))
+            .fetch_all(&pool.pool)
+            .await;
+    }
+    #[cfg(not(feature = "any-fallback"))]
+    Err(DatabasePool::no_native_pool_err(pool.kind))
 }
 
 async fn fetch_optional_model_native<T: crate::model::Model>(
@@ -2915,7 +2946,7 @@ async fn fetch_optional_model_native<T: crate::model::Model>(
         if let Some(mysql) = pool.mysql() {
             return sqlx::query_with::<sqlx::MySql, _>(
                 sql,
-                values_to_native_args::<sqlx::MySql>(binds),
+                try_values_to_native_args::<sqlx::MySql>(binds)?,
             )
             .try_map(|row: sqlx::mysql::MySqlRow| T::from_mysql_row(&row))
             .fetch_optional(mysql)
@@ -2927,7 +2958,7 @@ async fn fetch_optional_model_native<T: crate::model::Model>(
         if let Some(pg) = pool.pg() {
             return sqlx::query_with::<sqlx::Postgres, _>(
                 sql,
-                values_to_native_args::<sqlx::Postgres>(binds),
+                try_values_to_native_args::<sqlx::Postgres>(binds)?,
             )
             .try_map(|row: sqlx::postgres::PgRow| T::from_pg_row(&row))
             .fetch_optional(pg)
@@ -2939,22 +2970,25 @@ async fn fetch_optional_model_native<T: crate::model::Model>(
         if let Some(sqlite) = pool.sqlite() {
             return sqlx::query_with::<sqlx::Sqlite, _>(
                 sql,
-                values_to_native_args::<sqlx::Sqlite>(binds),
+                try_values_to_native_args::<sqlx::Sqlite>(binds)?,
             )
             .try_map(|row: sqlx::sqlite::SqliteRow| T::from_sqlite_row(&row))
             .fetch_optional(sqlite)
             .await;
         }
     }
-    sqlx::query_with::<sqlx::Any, _>(sql, values_to_any_args(binds))
-        .try_map(|row: sqlx::any::AnyRow| T::from_any_row(&row))
-        .fetch_optional(&pool.pool)
-        .await
+    #[cfg(feature = "any-fallback")]
+    {
+        return sqlx::query_with::<sqlx::Any, _>(sql, values_to_any_args(binds))
+            .try_map(|row: sqlx::any::AnyRow| T::from_any_row(&row))
+            .fetch_optional(&pool.pool)
+            .await;
+    }
+    #[cfg(not(feature = "any-fallback"))]
+    Err(DatabasePool::no_native_pool_err(pool.kind))
 }
 
-trait NativeScalar:
-    Sized + Send + Unpin + for<'r> sqlx::Decode<'r, sqlx::Any> + sqlx::Type<sqlx::Any>
-{
+trait NativeScalar: Sized + Send + Unpin + crate::native::AnyDecodeBound {
     #[cfg(feature = "mysql")]
     fn fetch_one_mysql<'a>(
         pool: &'a sqlx::MySqlPool,
@@ -3031,7 +3065,7 @@ macro_rules! impl_native_scalar {
                 ) -> Result<Self, sqlx::Error> {
                     sqlx::query_scalar_with::<sqlx::MySql, $ty, _>(
                         sql,
-                        values_to_native_args::<sqlx::MySql>(binds),
+                        try_values_to_native_args::<sqlx::MySql>(binds)?,
                     )
                     .fetch_one(pool)
                     .await
@@ -3045,7 +3079,7 @@ macro_rules! impl_native_scalar {
                 ) -> Result<Option<Self>, sqlx::Error> {
                     sqlx::query_scalar_with::<sqlx::MySql, $ty, _>(
                         sql,
-                        values_to_native_args::<sqlx::MySql>(binds),
+                        try_values_to_native_args::<sqlx::MySql>(binds)?,
                     )
                     .fetch_optional(pool)
                     .await
@@ -3059,7 +3093,7 @@ macro_rules! impl_native_scalar {
                 ) -> Result<Vec<Self>, sqlx::Error> {
                     sqlx::query_scalar_with::<sqlx::MySql, $ty, _>(
                         sql,
-                        values_to_native_args::<sqlx::MySql>(binds),
+                        try_values_to_native_args::<sqlx::MySql>(binds)?,
                     )
                     .fetch_all(pool)
                     .await
@@ -3073,7 +3107,7 @@ macro_rules! impl_native_scalar {
                 ) -> Result<Self, sqlx::Error> {
                     sqlx::query_scalar_with::<sqlx::Postgres, $ty, _>(
                         sql,
-                        values_to_native_args::<sqlx::Postgres>(binds),
+                        try_values_to_native_args::<sqlx::Postgres>(binds)?,
                     )
                     .fetch_one(pool)
                     .await
@@ -3087,7 +3121,7 @@ macro_rules! impl_native_scalar {
                 ) -> Result<Option<Self>, sqlx::Error> {
                     sqlx::query_scalar_with::<sqlx::Postgres, $ty, _>(
                         sql,
-                        values_to_native_args::<sqlx::Postgres>(binds),
+                        try_values_to_native_args::<sqlx::Postgres>(binds)?,
                     )
                     .fetch_optional(pool)
                     .await
@@ -3101,7 +3135,7 @@ macro_rules! impl_native_scalar {
                 ) -> Result<Vec<Self>, sqlx::Error> {
                     sqlx::query_scalar_with::<sqlx::Postgres, $ty, _>(
                         sql,
-                        values_to_native_args::<sqlx::Postgres>(binds),
+                        try_values_to_native_args::<sqlx::Postgres>(binds)?,
                     )
                     .fetch_all(pool)
                     .await
@@ -3115,7 +3149,7 @@ macro_rules! impl_native_scalar {
                 ) -> Result<Self, sqlx::Error> {
                     sqlx::query_scalar_with::<sqlx::Sqlite, $ty, _>(
                         sql,
-                        values_to_native_args::<sqlx::Sqlite>(binds),
+                        try_values_to_native_args::<sqlx::Sqlite>(binds)?,
                     )
                     .fetch_one(pool)
                     .await
@@ -3129,7 +3163,7 @@ macro_rules! impl_native_scalar {
                 ) -> Result<Option<Self>, sqlx::Error> {
                     sqlx::query_scalar_with::<sqlx::Sqlite, $ty, _>(
                         sql,
-                        values_to_native_args::<sqlx::Sqlite>(binds),
+                        try_values_to_native_args::<sqlx::Sqlite>(binds)?,
                     )
                     .fetch_optional(pool)
                     .await
@@ -3143,7 +3177,7 @@ macro_rules! impl_native_scalar {
                 ) -> Result<Vec<Self>, sqlx::Error> {
                     sqlx::query_scalar_with::<sqlx::Sqlite, $ty, _>(
                         sql,
-                        values_to_native_args::<sqlx::Sqlite>(binds),
+                        try_values_to_native_args::<sqlx::Sqlite>(binds)?,
                     )
                     .fetch_all(pool)
                     .await
@@ -3178,9 +3212,14 @@ async fn fetch_scalar_native<O: NativeScalar>(
             return O::fetch_one_sqlite(sqlite, sql, binds).await;
         }
     }
-    sqlx::query_scalar_with::<sqlx::Any, O, _>(sql, values_to_any_args(binds))
-        .fetch_one(&pool.pool)
-        .await
+    #[cfg(feature = "any-fallback")]
+    {
+        return sqlx::query_scalar_with::<sqlx::Any, O, _>(sql, values_to_any_args(binds))
+            .fetch_one(&pool.pool)
+            .await;
+    }
+    #[cfg(not(feature = "any-fallback"))]
+    Err(DatabasePool::no_native_pool_err(pool.kind))
 }
 
 async fn fetch_optional_scalar_native<O: NativeScalar>(
@@ -3206,9 +3245,14 @@ async fn fetch_optional_scalar_native<O: NativeScalar>(
             return O::fetch_optional_sqlite(sqlite, sql, binds).await;
         }
     }
-    sqlx::query_scalar_with::<sqlx::Any, O, _>(sql, values_to_any_args(binds))
-        .fetch_optional(&pool.pool)
-        .await
+    #[cfg(feature = "any-fallback")]
+    {
+        return sqlx::query_scalar_with::<sqlx::Any, O, _>(sql, values_to_any_args(binds))
+            .fetch_optional(&pool.pool)
+            .await;
+    }
+    #[cfg(not(feature = "any-fallback"))]
+    Err(DatabasePool::no_native_pool_err(pool.kind))
 }
 
 async fn fetch_all_scalars_native<O: NativeScalar>(
@@ -3234,7 +3278,12 @@ async fn fetch_all_scalars_native<O: NativeScalar>(
             return O::fetch_all_sqlite(sqlite, sql, binds).await;
         }
     }
-    sqlx::query_scalar_with::<sqlx::Any, O, _>(sql, values_to_any_args(binds))
-        .fetch_all(&pool.pool)
-        .await
+    #[cfg(feature = "any-fallback")]
+    {
+        return sqlx::query_scalar_with::<sqlx::Any, O, _>(sql, values_to_any_args(binds))
+            .fetch_all(&pool.pool)
+            .await;
+    }
+    #[cfg(not(feature = "any-fallback"))]
+    Err(DatabasePool::no_native_pool_err(pool.kind))
 }

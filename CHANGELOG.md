@@ -6,6 +6,36 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [0.5.0] - 2026-12-11
+
+### 🚀 Phase 8: Kompatibilitas Skema Lintas Database, Konsolidasi Jalur Native, & Penutupan `sqlx::Any`
+- **WP1 — Matriks Tipe Kompatibilitas (`tests/compat/`)**:
+  - Menambahkan suite matriks `tests/compat/` dengan fixture `pakem_sqlite.sql`, `pakem_mysql.sql`, `pakem_pg.sql`, dan `pakem_mssql.sql`, feature flag `mysql-tests`, `pg-tests`, `mssql-tests`, serta `docker-compose.yml` untuk MySQL 8.4, MariaDB 11.7, PostgreSQL 17, dan SQL Server 2022.
+- **WP2 — Konsolidasi Eksekusi Native (`src/native.rs`, `src/facade.rs`, `src/expr.rs`, `src/cond.rs`)**:
+  - Mengganti `bind_sqlite`/`bind_pg`/`bind_mysql` dengan satu trait `NativeBackend` + `bind_native_value` dan makro `dispatch_native_sql!`.
+  - Menyatukan aturan `Value::Null` (selalu mengikat `NULL` di daftar bind; `IS NULL` ditulis langsung oleh kompilator kondisi) serta validasi jumlah placeholder `?` vs bind pada `DB::exec`.
+  - Menambahkan `SqlType::Text` (`CHAR` pada MySQL) dan `SqlType::DateTime`, serta menghilangkan literal `CAST(... AS TEXT)` di `orm.rs`, `audit.rs`, dan `native.rs`.
+- **WP3 — Bind Bertipe Asli & `Value::UInt(u64)` (`src/cond.rs`, `src/native.rs`, `src/row.rs`)**:
+  - Menambahkan `Value::UInt(u64)`, `Value::Bytes(Vec<u8>)`, `Row::uint`, `Row::opt_uint`, serta `NativeValueBind` / `NativeBind` untuk `NaiveDate`, `NaiveDateTime`, `Decimal`, `Uuid`, `Vec<u8>`, dan `u64` tanpa tambalan `CAST` di PostgreSQL.
+- **WP4 — Penutupan Fallback `sqlx::Any` ke Balik Feature `any-fallback`**:
+  - Menghapus `"any"` dari fitur bawaan `sqlx` dan memindahkannya ke feature opsional `any-fallback` (mati secara bawaan).
+  - `DatabasePool`, `Model`, `Transaction`, `Audit`, `Observer`, dan `QueryBuilder` kini berjalan langsung di pool native (`SqlitePool`, `PgPool`, `MySqlPool`, `Mssql`).
+- **WP5 — Dekoder Ketat & Model Bertipe (`src/row_decoder.rs`)**:
+  - Tipe tak dikenal / non-teks di `try_pg_row_to_json` dan `try_mysql_row_to_json` kini mengembalikan error bernama (tidak ada lagi `_ => Null` diam-diam), `TIME` MySQL mendukung `> 24 jam`, dan zero-date `0000-00-00` dipetakan ke `None` untuk `Option<NaiveDate>`.
+  - Menambahkan dekoder lenient dan `ToModelBind` untuk `u64`, `u32`, `Decimal`, `NaiveDate`, `NaiveDateTime`, `DateTime<Utc>`, dan `serde_json::Value`.
+- **WP6 — Konfigurasi Pool & Statement Cache (`src/connection.rs`)**:
+  - Menambahkan `PoolConfig` (`statement_cache_capacity`, `acquire_timeout`, `max_lifetime`, `idle_timeout`, `test_before_acquire`), `DatabasePool::connect_with_config`, pengaturan sesi `UTC` pada `after_connect`, serta `DatabasePool::http_status_for_error` (`PoolTimedOut` → `503`).
+
+### ⚠️ Catatan Migrasi (`any-fallback`)
+Mulai `0.5.0`, `DatabasePool.pool` (`Pool<Any>`) dan `DatabasePool::raw_pool()` tidak lagi aktif secara bawaan:
+- **Disarankan**: gunakan pool native (`pool.sqlite()`, `pool.pg()`, `pool.mysql()`, `pool.mssql()`), `DB::raw`, `DB::exec`, `Model::query`, atau `Model::native`.
+- **Kompatibilitas sementara**: aktifkan feature `any-fallback` di `Cargo.toml`:
+  ```toml
+  pakem-orm = { version = "0.5.0", features = ["sqlite", "any-fallback"] }
+  ```
+
+---
+
 ## [0.4.1] - 2026-12-11
 
 ### 🚀 Full Native Pool Routing & Perbaikan MySQL `DATE`/`TIME`/`DATETIME`/`TIMESTAMP`/`BIGINT UNSIGNED` (Closes #1)

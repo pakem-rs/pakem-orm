@@ -1,13 +1,12 @@
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
 use pakem_orm::prelude::*;
 use serde::{Deserialize, Serialize};
-use sqlx::FromRow;
 
 // ============================================================================
 // 1. Pakem ORM & Raw SQLx Model
 // ============================================================================
 
-#[derive(Debug, Serialize, Deserialize, FromRow, Clone, Default, PakemModel)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PakemModel)]
 #[pakem(table = "bench_users", crate = "::pakem_orm")]
 pub struct BenchUser {
     pub id: i64,

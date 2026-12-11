@@ -53,21 +53,59 @@ impl Faker {
     // ─────────────────────────────────────────────────────────────────────────
 
     pub const FIRST_NAMES_MALE: &'static [&'static str] = &[
-        "Ahmad", "Budi", "Pratama", "Rizky", "Dimas", "Bayu", "Hendra", "Joko",
-        "Slamet", "Doni", "Fajar", "Galih", "Hafiz", "Ilham", "Kurnia", "Lukman",
-        "Maulana", "Nugroho", "Putra", "Raden", "Satria", "Tri", "Wahyu", "Yusuf",
+        "Ahmad", "Budi", "Pratama", "Rizky", "Dimas", "Bayu", "Hendra", "Joko", "Slamet", "Doni",
+        "Fajar", "Galih", "Hafiz", "Ilham", "Kurnia", "Lukman", "Maulana", "Nugroho", "Putra",
+        "Raden", "Satria", "Tri", "Wahyu", "Yusuf",
     ];
 
     pub const FIRST_NAMES_FEMALE: &'static [&'static str] = &[
-        "Siti", "Dewi", "Sri", "Nur", "Putri", "Rina", "Rahma", "Ratna", "Maya",
-        "Ayu", "Fitri", "Gita", "Indah", "Lestari", "Mega", "Nadia", "Sari",
-        "Tari", "Utami", "Wulandari", "Yulia", "Zahra", "Anisa", "Bella",
+        "Siti",
+        "Dewi",
+        "Sri",
+        "Nur",
+        "Putri",
+        "Rina",
+        "Rahma",
+        "Ratna",
+        "Maya",
+        "Ayu",
+        "Fitri",
+        "Gita",
+        "Indah",
+        "Lestari",
+        "Mega",
+        "Nadia",
+        "Sari",
+        "Tari",
+        "Utami",
+        "Wulandari",
+        "Yulia",
+        "Zahra",
+        "Anisa",
+        "Bella",
     ];
 
     pub const LAST_NAMES: &'static [&'static str] = &[
-        "Santoso", "Wijaya", "Saputra", "Hidayat", "Setiawan", "Kurniawan",
-        "Wibowo", "Pratama", "Nugroho", "Kusuma", "Utomo", "Raharjo", "Firmansyah",
-        "Gunawan", "Susanto", "Siregar", "Nasution", "Lubis", "Pasaribu", "Sitorus",
+        "Santoso",
+        "Wijaya",
+        "Saputra",
+        "Hidayat",
+        "Setiawan",
+        "Kurniawan",
+        "Wibowo",
+        "Pratama",
+        "Nugroho",
+        "Kusuma",
+        "Utomo",
+        "Raharjo",
+        "Firmansyah",
+        "Gunawan",
+        "Susanto",
+        "Siregar",
+        "Nasution",
+        "Lubis",
+        "Pasaribu",
+        "Sitorus",
     ];
 
     /// Menghasilkan nama depan pria Indonesia
@@ -104,13 +142,20 @@ impl Faker {
     // ─────────────────────────────────────────────────────────────────────────
 
     pub const DOMAINS: &'static [&'static str] = &[
-        "gmail.com", "yahoo.com", "outlook.com", "example.com", "pakem.dev",
-        "kemendag.go.id", "techindo.co.id", "startup.id", "nusantara.id",
+        "gmail.com",
+        "yahoo.com",
+        "outlook.com",
+        "example.com",
+        "pakem.dev",
+        "kemendag.go.id",
+        "techindo.co.id",
+        "startup.id",
+        "nusantara.id",
     ];
 
     pub const PHONE_PREFIXES: &'static [&'static str] = &[
-        "0812", "0813", "0821", "0822", "0852", "0853", "0857", "0858",
-        "0877", "0878", "0896", "0895", "0819",
+        "0812", "0813", "0821", "0822", "0852", "0853", "0857", "0858", "0877", "0878", "0896",
+        "0895", "0819",
     ];
 
     /// Menghasilkan alamat email yang valid dan realistis
@@ -141,16 +186,42 @@ impl Faker {
     // ─────────────────────────────────────────────────────────────────────────
 
     pub const CITIES: &'static [&'static str] = &[
-        "Jakarta Pusat", "Jakarta Selatan", "Jakarta Barat", "Surabaya", "Bandung",
-        "Medan", "Semarang", "Makassar", "Palembang", "Tangerang", "Depok", "Bekasi",
-        "Bogor", "Yogyakarta", "Surakarta", "Malang", "Denpasar", "Balikpapan",
+        "Jakarta Pusat",
+        "Jakarta Selatan",
+        "Jakarta Barat",
+        "Surabaya",
+        "Bandung",
+        "Medan",
+        "Semarang",
+        "Makassar",
+        "Palembang",
+        "Tangerang",
+        "Depok",
+        "Bekasi",
+        "Bogor",
+        "Yogyakarta",
+        "Surakarta",
+        "Malang",
+        "Denpasar",
+        "Balikpapan",
     ];
 
     pub const STREETS: &'static [&'static str] = &[
-        "Jl. Jenderal Sudirman", "Jl. M.H. Thamrin", "Jl. Gatot Subroto",
-        "Jl. H.R. Rasuna Said", "Jl. Diponegoro", "Jl. Malioboro", "Jl. Asia Afrika",
-        "Jl. Ir. H. Juanda (Dago)", "Jl. Pemuda", "Jl. Basuki Rahmat", "Jl. Gajah Mada",
-        "Jl. Hayam Wuruk", "Jl. Pahlawan", "Jl. Veteran", "Jl. Ahmad Yani",
+        "Jl. Jenderal Sudirman",
+        "Jl. M.H. Thamrin",
+        "Jl. Gatot Subroto",
+        "Jl. H.R. Rasuna Said",
+        "Jl. Diponegoro",
+        "Jl. Malioboro",
+        "Jl. Asia Afrika",
+        "Jl. Ir. H. Juanda (Dago)",
+        "Jl. Pemuda",
+        "Jl. Basuki Rahmat",
+        "Jl. Gajah Mada",
+        "Jl. Hayam Wuruk",
+        "Jl. Pahlawan",
+        "Jl. Veteran",
+        "Jl. Ahmad Yani",
     ];
 
     /// Menghasilkan nama kota di Indonesia
@@ -168,7 +239,14 @@ impl Faker {
         let no = rand_range(1, 199);
         let rt = rand_range(1, 15);
         let rw = rand_range(1, 12);
-        format!("{}, No. {}, RT {:02}/RW {:02}, {}", Self::street(), no, rt, rw, Self::city())
+        format!(
+            "{}, No. {}, RT {:02}/RW {:02}, {}",
+            Self::street(),
+            no,
+            rt,
+            rw,
+            Self::city()
+        )
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -178,14 +256,27 @@ impl Faker {
     pub const COMPANY_TYPES: &'static [&'static str] = &["PT", "CV", "UD", "Perum", "Koperasi"];
 
     pub const COMPANY_NAMES: &'static [&'static str] = &[
-        "Teknologi Nusantara", "Maju Bersama", "Sejahtera Abadi", "Inovasi Digital",
-        "Surya Gemilang", "Makmur Jaya", "Karya Mandiri", "Sentosa Prima",
-        "Bintang Timur", "Cahaya Harapan", "Mitra Solusi Global", "Pilar Bangsa",
+        "Teknologi Nusantara",
+        "Maju Bersama",
+        "Sejahtera Abadi",
+        "Inovasi Digital",
+        "Surya Gemilang",
+        "Makmur Jaya",
+        "Karya Mandiri",
+        "Sentosa Prima",
+        "Bintang Timur",
+        "Cahaya Harapan",
+        "Mitra Solusi Global",
+        "Pilar Bangsa",
     ];
 
     /// Menghasilkan nama perusahaan Indonesia (misal: PT Maju Bersama)
     pub fn company() -> String {
-        format!("{} {}", pick(Self::COMPANY_TYPES), pick(Self::COMPANY_NAMES))
+        format!(
+            "{} {}",
+            pick(Self::COMPANY_TYPES),
+            pick(Self::COMPANY_NAMES)
+        )
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -228,10 +319,30 @@ impl Faker {
     // ─────────────────────────────────────────────────────────────────────────
 
     pub const WORDS: &'static [&'static str] = &[
-        "pakem", "kecepatan", "elegan", "kinerja", "arsitektur", "keamanan",
-        "sistem", "basisdata", "layanan", "pengguna", "transaksi", "modul",
-        "jaringan", "protokol", "pengembangan", "teknologi", "inovasi", "koneksi",
-        "antarmuka", "solusi", "digital", "andal", "tangguh", "fleksibel",
+        "pakem",
+        "kecepatan",
+        "elegan",
+        "kinerja",
+        "arsitektur",
+        "keamanan",
+        "sistem",
+        "basisdata",
+        "layanan",
+        "pengguna",
+        "transaksi",
+        "modul",
+        "jaringan",
+        "protokol",
+        "pengembangan",
+        "teknologi",
+        "inovasi",
+        "koneksi",
+        "antarmuka",
+        "solusi",
+        "digital",
+        "andal",
+        "tangguh",
+        "fleksibel",
     ];
 
     /// Menghasilkan satu kata acak
@@ -247,7 +358,8 @@ impl Faker {
         let words: Vec<&str> = (0..num_words).map(|_| Self::word()).collect();
         let mut sentence = words.join(" ");
         if let Some(first_char) = sentence.chars().next() {
-            sentence = first_char.to_uppercase().collect::<String>() + &sentence[first_char.len_utf8()..];
+            sentence =
+                first_char.to_uppercase().collect::<String>() + &sentence[first_char.len_utf8()..];
         }
         sentence.push('.');
         sentence
@@ -315,7 +427,13 @@ mod tests {
         assert!(address.contains("No."));
 
         let company = Faker::company();
-        assert!(company.starts_with("PT ") || company.starts_with("CV ") || company.starts_with("UD ") || company.starts_with("Perum ") || company.starts_with("Koperasi "));
+        assert!(
+            company.starts_with("PT ")
+                || company.starts_with("CV ")
+                || company.starts_with("UD ")
+                || company.starts_with("Perum ")
+                || company.starts_with("Koperasi ")
+        );
     }
 
     #[test]
@@ -340,6 +458,10 @@ mod tests {
         }
         let elapsed = start.elapsed();
         // 10.000 generasi lengkap harus selesai jauh di bawah 50 milidetik
-        assert!(elapsed.as_millis() < 200, "Faker terlalu lambat: {:?}", elapsed);
+        assert!(
+            elapsed.as_millis() < 200,
+            "Faker terlalu lambat: {:?}",
+            elapsed
+        );
     }
 }

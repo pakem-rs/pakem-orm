@@ -1,4 +1,5 @@
-use sqlx::{any::AnyPoolOptions, Any, Pool};
+#[cfg(feature = "any-fallback")]
+use sqlx::{Any, Pool, any::AnyPoolOptions};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DatabaseKind {
@@ -8,9 +9,10 @@ pub enum DatabaseKind {
     Mssql,
 }
 
-/// Pakem DatabasePool — wrapper di atas `sqlx::Pool<Any>` dan driver native enterprise (termasuk MSSQL Tiberius).
+/// Pakem DatabasePool — wrapper di atas pool native per backend (`SqlitePool`, `PgPool`, `MySqlPool`, `Mssql`).
 #[derive(Clone)]
 pub struct DatabasePool {
+    #[cfg(feature = "any-fallback")]
     pub pool: Pool<Any>,
     pub kind: DatabaseKind,
     #[cfg(feature = "postgres")]
@@ -18,7 +20,9 @@ pub struct DatabasePool {
     #[cfg(feature = "pg-fast")]
     pub tokio_pg: Option<std::sync::Arc<tokio_postgres::Client>>,
     #[cfg(feature = "pg-fast")]
-    pub tokio_pg_stmts: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, tokio_postgres::Statement>>>,
+    pub tokio_pg_stmts: std::sync::Arc<
+        std::sync::Mutex<std::collections::HashMap<String, tokio_postgres::Statement>>,
+    >,
     #[cfg(feature = "sqlite")]
     pub sqlite_pool: Option<sqlx::SqlitePool>,
     #[cfg(feature = "mysql")]
@@ -27,11 +31,111 @@ pub struct DatabasePool {
     pub mssql_pool: Option<bb8::Pool<bb8_tiberius::ConnectionManager>>,
 }
 
+/// Konfigurasi pool & statement cache untuk `DatabasePool`.
+#[derive(Debug, Clone)]
+pub struct PoolConfig {
+    pub max_connections: u32,
+    pub min_connections: u32,
+    pub acquire_timeout: std::time::Duration,
+    pub max_lifetime: std::time::Duration,
+    pub idle_timeout: std::time::Duration,
+    pub test_before_acquire: bool,
+    /// Kapasitas cache prepared statement per koneksi (`0` untuk mode transaksi PgBouncer).
+    pub statement_cache_capacity: usize,
+}
+
+impl Default for PoolConfig {
+    fn default() -> Self {
+        Self {
+            max_connections: 20,
+            min_connections: 2,
+            acquire_timeout: std::time::Duration::from_secs(5),
+            max_lifetime: std::time::Duration::from_secs(1800),
+            idle_timeout: std::time::Duration::from_secs(300),
+            test_before_acquire: true,
+            statement_cache_capacity: 100,
+        }
+    }
+}
+
+impl PoolConfig {
+    pub fn from_env() -> Self {
+        let mut cfg = Self::default();
+        if let Some(v) = std::env::var("DB_MAX_CONNECTIONS")
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
+            .filter(|&v| v > 0)
+        {
+            cfg.max_connections = v;
+        }
+        if let Some(v) = std::env::var("DB_MIN_CONNECTIONS")
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
+        {
+            cfg.min_connections = v.min(cfg.max_connections);
+        } else {
+            cfg.min_connections = cfg.min_connections.min(cfg.max_connections);
+        }
+        if let Some(v) = std::env::var("DB_ACQUIRE_TIMEOUT_SECS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|&v| v > 0)
+        {
+            cfg.acquire_timeout = std::time::Duration::from_secs(v);
+        }
+        if let Some(v) = std::env::var("DB_MAX_LIFETIME_SECS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|&v| v > 0)
+        {
+            cfg.max_lifetime = std::time::Duration::from_secs(v);
+        }
+        if let Some(v) = std::env::var("DB_IDLE_TIMEOUT_SECS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|&v| v > 0)
+        {
+            cfg.idle_timeout = std::time::Duration::from_secs(v);
+        }
+        if let Ok(v) = std::env::var("DB_TEST_BEFORE_ACQUIRE") {
+            let lower = v.trim().to_ascii_lowercase();
+            cfg.test_before_acquire = !matches!(lower.as_str(), "0" | "false" | "no");
+        }
+        if let Some(v) = std::env::var("DB_STATEMENT_CACHE_CAPACITY")
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            cfg.statement_cache_capacity = v;
+        }
+        cfg
+    }
+}
+
 /// Alias ringkas & manusiawi untuk DatabasePool
 pub type Db = DatabasePool;
 
 impl DatabasePool {
+    /// Error standar ketika pool native untuk `DatabaseKind` tidak tersedia dan `any-fallback` nonaktif.
+    pub fn no_native_pool_err(kind: DatabaseKind) -> sqlx::Error {
+        sqlx::Error::Configuration(
+            format!(
+                "pool ini tidak memiliki pool native ({kind:?}); aktifkan feature any-fallback atau bangun pool dengan DatabasePool::connect"
+            )
+            .into(),
+        )
+    }
+
+    /// Petakan `sqlx::Error` ke kode status HTTP yang sesuai (`503` untuk `PoolTimedOut`, `404` untuk `RowNotFound`, selainnya `500`).
+    pub fn http_status_for_error(err: &sqlx::Error) -> u16 {
+        match err {
+            sqlx::Error::PoolTimedOut => 503,
+            sqlx::Error::RowNotFound => 404,
+            _ => 500,
+        }
+    }
+
     /// Escape hatch ke `sqlx::Pool<Any>` mentah untuk query kustom yang membutuhkan kontrol penuh.
+    #[cfg(feature = "any-fallback")]
     pub fn raw_pool(&self) -> &Pool<Any> {
         &self.pool
     }
@@ -55,8 +159,18 @@ impl DatabasePool {
         Ok(stmt)
     }
 
-    /// Buat koneksi pool baru dari `database_url`.
+    /// Buat koneksi pool baru dari `database_url` dengan konfigurasi environment (`PoolConfig::from_env()`).
     pub async fn connect(database_url: &str) -> Result<Self, sqlx::Error> {
+        Self::connect_with_config(database_url, &PoolConfig::from_env()).await
+    }
+
+    /// Buat koneksi pool baru dari `database_url` dengan `PoolConfig` eksplisit
+    /// (`statement_cache_capacity`, `acquire_timeout`, `max_lifetime`, `idle_timeout`, `test_before_acquire`).
+    pub async fn connect_with_config(
+        database_url: &str,
+        config: &PoolConfig,
+    ) -> Result<Self, sqlx::Error> {
+        #[cfg(feature = "any-fallback")]
         sqlx::any::install_default_drivers();
 
         // 1. Tentukan jenis database dari URL
@@ -86,7 +200,11 @@ impl DatabasePool {
             database_url.to_string()
         } else {
             let trimmed = database_url.trim();
-            if trimmed.starts_with("./") || trimmed.starts_with('/') || trimmed.contains(":\\") || trimmed.contains(":/") {
+            if trimmed.starts_with("./")
+                || trimmed.starts_with('/')
+                || trimmed.contains(":\\")
+                || trimmed.contains(":/")
+            {
                 format!("sqlite:{}", trimmed)
             } else {
                 format!("sqlite:./{}", trimmed)
@@ -117,72 +235,107 @@ impl DatabasePool {
             normalized_url
         };
 
-        let max_conns: u32 = std::env::var("DB_MAX_CONNECTIONS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .filter(|&v| v > 0)
-            .unwrap_or(20);
+        let max_conns = config.max_connections;
         #[allow(unused_variables)]
-        let min_conns: u32 = std::env::var("DB_MIN_CONNECTIONS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(2)
-            .min(max_conns);
+        let min_conns = config.min_connections.min(max_conns);
 
-        // Inisialisasi pool sqlx::Any (SQLite, Postgres, MySQL)
-        let pool = if kind == DatabaseKind::Mssql {
-            // sqlx::any tidak menyediakan driver internal untuk MSSQL di v0.8+.
-            // Sediakan in-memory SQLite fallback agar field `pool` tetap valid dan aman.
-            AnyPoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await
-                .unwrap_or_else(|_| AnyPoolOptions::new().connect_lazy("sqlite::memory:").unwrap())
-        } else {
-            AnyPoolOptions::new()
-                .max_connections(max_conns)
-                .acquire_timeout(std::time::Duration::from_secs(5))
-                .idle_timeout(std::time::Duration::from_secs(300))
-                .connect(&effective_url)
-                .await?
+        #[cfg(feature = "any-fallback")]
+        let pool = {
+            static ANY_WARNED: std::sync::Once = std::sync::Once::new();
+            ANY_WARNED.call_once(|| {
+                eprintln!("⚠️  [pakem-orm] Feature `any-fallback` aktif; jalur `sqlx::Any` hanya untuk kompatibilitas lama.");
+            });
+            if kind == DatabaseKind::Mssql {
+                AnyPoolOptions::new()
+                    .max_connections(1)
+                    .connect("sqlite::memory:")
+                    .await
+                    .unwrap_or_else(|_| {
+                        AnyPoolOptions::new()
+                            .connect_lazy("sqlite::memory:")
+                            .unwrap()
+                    })
+            } else {
+                AnyPoolOptions::new()
+                    .max_connections(max_conns)
+                    .acquire_timeout(std::time::Duration::from_secs(5))
+                    .idle_timeout(std::time::Duration::from_secs(300))
+                    .connect(&effective_url)
+                    .await?
+            }
         };
 
         #[cfg(feature = "postgres")]
         let pg_pool = if kind == DatabaseKind::Postgres {
-            sqlx::postgres::PgPoolOptions::new()
-                .max_connections(max_conns)
-                .min_connections(min_conns)
-                .acquire_timeout(std::time::Duration::from_secs(5))
-                .idle_timeout(std::time::Duration::from_secs(300))
-                .connect(&effective_url)
-                .await
-                .ok()
+            let connect_opts: sqlx::postgres::PgConnectOptions = effective_url
+                .parse::<sqlx::postgres::PgConnectOptions>()?
+                .statement_cache_capacity(config.statement_cache_capacity);
+            Some(
+                sqlx::postgres::PgPoolOptions::new()
+                    .max_connections(max_conns)
+                    .min_connections(min_conns)
+                    .acquire_timeout(config.acquire_timeout)
+                    .max_lifetime(config.max_lifetime)
+                    .idle_timeout(config.idle_timeout)
+                    .test_before_acquire(config.test_before_acquire)
+                    .after_connect(|conn, _| {
+                        Box::pin(async move {
+                            let _ = sqlx::Executor::execute(conn, "SET TIME ZONE 'UTC'").await;
+                            Ok(())
+                        })
+                    })
+                    .connect_with(connect_opts)
+                    .await?,
+            )
         } else {
             None
         };
 
         #[cfg(feature = "sqlite")]
         let sqlite_pool = if kind == DatabaseKind::Sqlite {
-            sqlx::sqlite::SqlitePoolOptions::new()
-                .max_connections(if effective_url.contains(":memory:") { 1 } else { max_conns })
-                .acquire_timeout(std::time::Duration::from_secs(5))
-                .connect(&effective_url)
-                .await
-                .ok()
+            let connect_opts: sqlx::sqlite::SqliteConnectOptions = effective_url
+                .parse::<sqlx::sqlite::SqliteConnectOptions>()?
+                .statement_cache_capacity(config.statement_cache_capacity);
+            Some(
+                sqlx::sqlite::SqlitePoolOptions::new()
+                    .max_connections(if effective_url.contains(":memory:") {
+                        1
+                    } else {
+                        max_conns
+                    })
+                    .acquire_timeout(config.acquire_timeout)
+                    .max_lifetime(config.max_lifetime)
+                    .idle_timeout(config.idle_timeout)
+                    .test_before_acquire(config.test_before_acquire)
+                    .connect_with(connect_opts)
+                    .await?,
+            )
         } else {
             None
         };
 
         #[cfg(feature = "mysql")]
         let mysql_pool = if kind == DatabaseKind::MySql {
-            sqlx::mysql::MySqlPoolOptions::new()
-                .max_connections(max_conns)
-                .min_connections(min_conns)
-                .acquire_timeout(std::time::Duration::from_secs(5))
-                .idle_timeout(std::time::Duration::from_secs(300))
-                .connect(&effective_url)
-                .await
-                .ok()
+            let connect_opts: sqlx::mysql::MySqlConnectOptions = effective_url
+                .parse::<sqlx::mysql::MySqlConnectOptions>()?
+                .statement_cache_capacity(config.statement_cache_capacity);
+            Some(
+                sqlx::mysql::MySqlPoolOptions::new()
+                    .max_connections(max_conns)
+                    .min_connections(min_conns)
+                    .acquire_timeout(config.acquire_timeout)
+                    .max_lifetime(config.max_lifetime)
+                    .idle_timeout(config.idle_timeout)
+                    .test_before_acquire(config.test_before_acquire)
+                    .after_connect(|conn, _| {
+                        Box::pin(async move {
+                            let _ = sqlx::Executor::execute(conn, "SET time_zone = '+00:00'").await;
+                            Ok(())
+                        })
+                    })
+                    .connect_with(connect_opts)
+                    .await?,
+            )
         } else {
             None
         };
@@ -222,6 +375,7 @@ impl DatabasePool {
 
         println!("📦 Database connected: {:?}", kind);
         Ok(Self {
+            #[cfg(feature = "any-fallback")]
             pool,
             kind,
             #[cfg(feature = "postgres")]
@@ -229,7 +383,9 @@ impl DatabasePool {
             #[cfg(feature = "pg-fast")]
             tokio_pg,
             #[cfg(feature = "pg-fast")]
-            tokio_pg_stmts: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            tokio_pg_stmts: std::sync::Arc::new(std::sync::Mutex::new(
+                std::collections::HashMap::new(),
+            )),
             #[cfg(feature = "sqlite")]
             sqlite_pool,
             #[cfg(feature = "mysql")]
@@ -250,10 +406,14 @@ impl DatabasePool {
         if self.kind == DatabaseKind::Mssql {
             if let Some(pool) = &self.mssql_pool {
                 let mut conn = pool.get_owned().await.map_err(|e| {
-                    sqlx::Error::Configuration(format!("Gagal mengambil koneksi MSSQL untuk transaksi: {}", e).into())
+                    sqlx::Error::Configuration(
+                        format!("Gagal mengambil koneksi MSSQL untuk transaksi: {}", e).into(),
+                    )
                 })?;
                 conn.simple_query("BEGIN TRANSACTION").await.map_err(|e| {
-                    sqlx::Error::Configuration(format!("Gagal memulai transaksi MSSQL: {}", e).into())
+                    sqlx::Error::Configuration(
+                        format!("Gagal memulai transaksi MSSQL: {}", e).into(),
+                    )
                 })?;
                 return Ok(crate::transaction::Transaction::from_mssql(conn));
             } else {
@@ -261,14 +421,81 @@ impl DatabasePool {
             }
         }
 
-        let tx = self.pool.begin().await?;
-        Ok(crate::transaction::Transaction::from_sqlx(self.kind, tx))
+        #[cfg(feature = "sqlite")]
+        if self.kind == DatabaseKind::Sqlite {
+            if let Some(pool) = &self.sqlite_pool {
+                let tx = pool.begin().await?;
+                return Ok(crate::transaction::Transaction::from_sqlite(tx));
+            }
+        }
+        #[cfg(feature = "postgres")]
+        if self.kind == DatabaseKind::Postgres {
+            if let Some(pool) = &self.pg_pool {
+                let tx = pool.begin().await?;
+                return Ok(crate::transaction::Transaction::from_pg(tx));
+            }
+        }
+        #[cfg(feature = "mysql")]
+        if self.kind == DatabaseKind::MySql {
+            if let Some(pool) = &self.mysql_pool {
+                let tx = pool.begin().await?;
+                return Ok(crate::transaction::Transaction::from_mysql(tx));
+            }
+        }
+
+        #[cfg(feature = "any-fallback")]
+        {
+            let tx = self.pool.begin().await?;
+            Ok(crate::transaction::Transaction::from_sqlx(self.kind, tx))
+        }
+        #[cfg(not(feature = "any-fallback"))]
+        Err(Self::no_native_pool_err(self.kind))
     }
 
     /// Eksekusi SQL raw langsung pada database pool
     pub async fn execute_raw(&self, sql: &str) -> Result<u64, sqlx::Error> {
-        let res = sqlx::query(sql).execute(&self.pool).await?;
-        Ok(res.rows_affected())
+        #[cfg(feature = "sqlite")]
+        if self.kind == DatabaseKind::Sqlite {
+            if let Some(pool) = &self.sqlite_pool {
+                let res = sqlx::query(sql).execute(pool).await?;
+                return Ok(res.rows_affected());
+            }
+        }
+        #[cfg(feature = "postgres")]
+        if self.kind == DatabaseKind::Postgres {
+            if let Some(pool) = &self.pg_pool {
+                let res = sqlx::query(sql).execute(pool).await?;
+                return Ok(res.rows_affected());
+            }
+        }
+        #[cfg(feature = "mysql")]
+        if self.kind == DatabaseKind::MySql {
+            if let Some(pool) = &self.mysql_pool {
+                let res = sqlx::query(sql).execute(pool).await?;
+                return Ok(res.rows_affected());
+            }
+        }
+        #[cfg(feature = "mssql")]
+        if self.kind == DatabaseKind::Mssql {
+            if let Some(pool) = &self.mssql_pool {
+                let mut conn = pool
+                    .get()
+                    .await
+                    .map_err(|e| sqlx::Error::Protocol(format!("MSSQL pool error: {e}")))?;
+                let res = tiberius::Query::new(sql)
+                    .execute(&mut conn)
+                    .await
+                    .map_err(|e| sqlx::Error::Protocol(format!("MSSQL exec error: {e}")))?;
+                return Ok(res.total());
+            }
+        }
+        #[cfg(feature = "any-fallback")]
+        {
+            let res = sqlx::query(sql).execute(&self.pool).await?;
+            Ok(res.rows_affected())
+        }
+        #[cfg(not(feature = "any-fallback"))]
+        Err(Self::no_native_pool_err(self.kind))
     }
 
     /// Akses direct native PgPool (hanya tersedia jika fitur `postgres` aktif)
@@ -297,7 +524,10 @@ impl DatabasePool {
 
     /// Eksekusi raw query sederhana pada MSSQL
     #[cfg(feature = "mssql")]
-    pub async fn query_mssql_simple(&self, sql: &str) -> Result<Vec<tiberius::Row>, Box<dyn std::error::Error + Send + Sync>> {
+    pub async fn query_mssql_simple(
+        &self,
+        sql: &str,
+    ) -> Result<Vec<tiberius::Row>, Box<dyn std::error::Error + Send + Sync>> {
         if let Some(pool) = &self.mssql_pool {
             let mut conn = pool.get().await?;
             let stream = conn.simple_query(sql).await?;
@@ -331,7 +561,8 @@ impl DatabasePool {
                 let mut other_params = Vec::new();
 
                 for (k, v) in url.query_pairs() {
-                    if k.eq_ignore_ascii_case("database") || k.eq_ignore_ascii_case("databaseName") {
+                    if k.eq_ignore_ascii_case("database") || k.eq_ignore_ascii_case("databaseName")
+                    {
                         db_name = Some(v.to_string());
                     } else {
                         other_params.push(format!("{}={}", k, v));
@@ -381,7 +612,9 @@ impl DatabasePool {
     /// Smart parser untuk konfigurasi koneksi MSSQL Tiberius:
     /// Mendukung JDBC (`jdbc:sqlserver://`), ADO (`Server=...`), dan standard URL (`sqlserver://...`).
     #[cfg(feature = "mssql")]
-    pub fn parse_mssql_config(database_url: &str) -> Result<tiberius::Config, Box<dyn std::error::Error + Send + Sync>> {
+    pub fn parse_mssql_config(
+        database_url: &str,
+    ) -> Result<tiberius::Config, Box<dyn std::error::Error + Send + Sync>> {
         // 1. Jika sudah dalam format JDBC langsung
         if database_url.starts_with("jdbc:") {
             if let Ok(cfg) = tiberius::Config::from_jdbc_string(database_url) {
@@ -418,7 +651,10 @@ impl DatabasePool {
 
     /// Helper internal untuk inisialisasi koneksi MSSQL menggunakan Tiberius & bb8
     #[cfg(feature = "mssql")]
-    pub async fn connect_mssql(database_url: &str) -> Result<bb8::Pool<bb8_tiberius::ConnectionManager>, Box<dyn std::error::Error + Send + Sync>> {
+    pub async fn connect_mssql(
+        database_url: &str,
+    ) -> Result<bb8::Pool<bb8_tiberius::ConnectionManager>, Box<dyn std::error::Error + Send + Sync>>
+    {
         let config = Self::parse_mssql_config(database_url)?;
         let mgr = bb8_tiberius::ConnectionManager::new(config);
         let pool = bb8::Pool::builder()
@@ -431,6 +667,7 @@ impl DatabasePool {
     }
 
     /// Helper untuk mendapatkan referensi ke pool asli
+    #[cfg(feature = "any-fallback")]
     pub fn get_pool(&self) -> &Pool<Any> {
         &self.pool
     }

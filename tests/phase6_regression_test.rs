@@ -1,6 +1,6 @@
 mod common;
 
-use common::{sqlite_pool, Post, Profile, Tag, User};
+use common::{Post, Profile, Tag, User, sqlite_pool};
 use pakem_orm::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -118,7 +118,7 @@ async fn wp1_m5_reserved_keyword_columns_quoted() {
             "group" TEXT NOT NULL
         )"#,
     )
-    .execute(&pool.pool)
+    .execute(pool.sqlite().expect("native sqlite pool"))
     .await
     .unwrap();
 
@@ -146,14 +146,20 @@ async fn wp2_q1_empty_where_in_returns_none_and_deletes_none() {
     let pool = sqlite_pool().await;
     let kosong: Vec<i64> = vec![];
 
-    assert!(User::query(&pool)
-        .where_in("id", kosong.clone())
-        .get()
-        .await
-        .unwrap()
-        .is_empty());
+    assert!(
+        User::query(&pool)
+            .where_in("id", kosong.clone())
+            .get()
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
-        User::query(&pool).where_in("id", kosong).delete().await.unwrap(),
+        User::query(&pool)
+            .where_in("id", kosong)
+            .delete()
+            .await
+            .unwrap(),
         0
     );
     assert_eq!(User::count(&pool).await.unwrap(), 2);
@@ -204,21 +210,27 @@ async fn wp2_q4_increment_with_where_eq() {
 #[tokio::test]
 async fn wp2_q5_sql_injection_rejected() {
     let pool = sqlite_pool().await;
-    assert!(User::query(&pool)
-        .order_by("name; DROP TABLE users", "ASC")
-        .get()
-        .await
-        .is_err());
-    assert!(User::query(&pool)
-        .order_by("name", "ASC, id")
-        .get()
-        .await
-        .is_err());
-    assert!(User::query(&pool)
-        .filter("name", "= 1 OR 1=1 --", "x")
-        .get()
-        .await
-        .is_err());
+    assert!(
+        User::query(&pool)
+            .order_by("name; DROP TABLE users", "ASC")
+            .get()
+            .await
+            .is_err()
+    );
+    assert!(
+        User::query(&pool)
+            .order_by("name", "ASC, id")
+            .get()
+            .await
+            .is_err()
+    );
+    assert!(
+        User::query(&pool)
+            .filter("name", "= 1 OR 1=1 --", "x")
+            .get()
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -229,7 +241,8 @@ async fn wp2_q6_multiple_order_by_and_having_before_where() {
         .order_by("id", "DESC")
         .to_sql();
     assert!(
-        sql.contains("ORDER BY name ASC, id DESC") || sql.contains("ORDER BY \"name\" ASC, \"id\" DESC"),
+        sql.contains("ORDER BY name ASC, id DESC")
+            || sql.contains("ORDER BY \"name\" ASC, \"id\" DESC"),
         "sql was: {sql}"
     );
 
@@ -253,14 +266,18 @@ async fn wp2_q8_where_has_on_table_without_deleted_at() {
         .where_has("profiles", "user_id", "id")
         .get()
         .await;
-    assert!(rows.is_ok(), "where_has on profiles failed: {:?}", rows.err());
+    assert!(
+        rows.is_ok(),
+        "where_has on profiles failed: {:?}",
+        rows.err()
+    );
     assert_eq!(rows.unwrap().len(), 1);
 }
 
 #[test]
 fn wp3_cond_tree_snapshots_per_dialect_and_nested_groups() {
     use chrono::NaiveDate;
-    use pakem_orm::cond::{compile_conditions, Cond, Ident, Joiner, Op, Value};
+    use pakem_orm::cond::{Cond, Ident, Joiner, Op, Value, compile_conditions};
     use pakem_orm::connection::DatabaseKind;
     use rust_decimal::Decimal;
     use uuid::Uuid;
@@ -276,15 +293,24 @@ fn wp3_cond_tree_snapshots_per_dialect_and_nested_groups() {
     let conds = vec![(
         Joiner::And,
         Cond::Group(vec![
-            (Joiner::And, Cond::Cmp(status_col.clone(), Op::Eq, Value::from("published"))),
+            (
+                Joiner::And,
+                Cond::Cmp(status_col.clone(), Op::Eq, Value::from("published")),
+            ),
             (
                 Joiner::Or,
                 Cond::Group(vec![
-                    (Joiner::And, Cond::Cmp(title_col.clone(), Op::Like, Value::from("%a%"))),
+                    (
+                        Joiner::And,
+                        Cond::Cmp(title_col.clone(), Op::Like, Value::from("%a%")),
+                    ),
                     (
                         Joiner::And,
                         Cond::Group(vec![
-                            (Joiner::And, Cond::In(id_col.clone(), vec![Value::Int(1), Value::Int(2)], false)),
+                            (
+                                Joiner::And,
+                                Cond::In(id_col.clone(), vec![Value::Int(1), Value::Int(2)], false),
+                            ),
                             (Joiner::Or, Cond::Null(id_col.clone(), true)),
                         ]),
                     ),
@@ -327,7 +353,10 @@ fn wp3_cond_tree_snapshots_per_dialect_and_nested_groups() {
     let uid = Uuid::nil();
     let typed_conds = vec![
         (Joiner::And, Cond::Cmp(date_col, Op::Eq, Value::Date(d))),
-        (Joiner::And, Cond::Cmp(price_col, Op::Gte, Value::Decimal(dec))),
+        (
+            Joiner::And,
+            Cond::Cmp(price_col, Op::Gte, Value::Decimal(dec)),
+        ),
         (Joiner::And, Cond::Cmp(uid_col, Op::Eq, Value::Uuid(uid))),
         (Joiner::And, Cond::Cmp(status_col, Op::Eq, Value::Null)),
     ];
@@ -335,7 +364,7 @@ fn wp3_cond_tree_snapshots_per_dialect_and_nested_groups() {
     let pg = compile_conditions(&typed_conds, None, DatabaseKind::Postgres);
     assert_eq!(
         pg.sql,
-        "created_on = CAST(? AS DATE) AND price >= CAST(? AS NUMERIC) AND ext_id = CAST(? AS UUID) AND status IS NULL"
+        "created_on = ? AND price >= ? AND ext_id = ? AND status IS NULL"
     );
     assert_eq!(pg.binds.len(), 3);
 
@@ -505,7 +534,10 @@ async fn wp4_paginate_distinct_and_count_distinct() {
         .paginate(1, 10)
         .await
         .unwrap();
-    assert_eq!(page.total, 2, "paginate total harus distinct user.id, bukan 5");
+    assert_eq!(
+        page.total, 2,
+        "paginate total harus distinct user.id, bukan 5"
+    );
 }
 
 #[tokio::test]
@@ -632,7 +664,10 @@ fn wp5_row_getters_strict_and_loose_and_deref() {
 
     // 2. missing, NULL, and wrong type on string() -> error menyebut kolom tersedia
     let missing_err = row.string("tidak_ada").unwrap_err().to_string();
-    assert!(missing_err.contains("tidak_ada") && missing_err.contains("name"), "err: {missing_err}");
+    assert!(
+        missing_err.contains("tidak_ada") && missing_err.contains("name"),
+        "err: {missing_err}"
+    );
     assert!(row.string("nullable").is_err());
     assert!(row.string("age").is_err());
 
@@ -640,7 +675,10 @@ fn wp5_row_getters_strict_and_loose_and_deref() {
     assert_eq!(row.int("age").unwrap(), 25);
     assert_eq!(row.int("age_str").unwrap(), 42);
     let bad_int_err = row.int("bad_int").unwrap_err().to_string();
-    assert!(bad_int_err.contains("bad_int") && bad_int_err.contains("abc"), "err: {bad_int_err}");
+    assert!(
+        bad_int_err.contains("bad_int") && bad_int_err.contains("abc"),
+        "err: {bad_int_err}"
+    );
     assert!((row.float("score").unwrap() - 98.5).abs() < 1e-6);
     assert!(row.float("bad_int").is_err());
 
@@ -649,7 +687,10 @@ fn wp5_row_getters_strict_and_loose_and_deref() {
     assert!(row.boolean("flag_num").unwrap());
     assert!(row.boolean("flag_str_one").unwrap());
     assert!(row.boolean("flag_str_t").unwrap());
-    assert_eq!(row.decimal("amount").unwrap(), Decimal::from_str("1234.50").unwrap());
+    assert_eq!(
+        row.decimal("amount").unwrap(),
+        Decimal::from_str("1234.50").unwrap()
+    );
 
     // 5. opt_* & *_or tidak pernah error
     assert_eq!(row.opt_str("nullable"), None);
@@ -693,7 +734,12 @@ async fn wp5_table_builder_row_first_as_value_pluck_and_join_alias() {
     let tx = pool.begin().await.unwrap();
 
     // 1. first_or_fail (ok & RowNotFound)
-    let row = tx.table("users").where_eq("id", 2).first_or_fail().await.unwrap();
+    let row = tx
+        .table("users")
+        .where_eq("id", 2)
+        .first_or_fail()
+        .await
+        .unwrap();
     assert_eq!(row.string("name").unwrap(), "B");
     assert_eq!(row.get("name").and_then(|v| v.as_str()), Some("B"));
 
@@ -724,23 +770,54 @@ async fn wp5_table_builder_row_first_as_value_pluck_and_join_alias() {
     assert_eq!(all_pegawai.len(), 1);
 
     // 3. value_string, value_int, value_float, pluck_string, pluck_int, exists
-    let val_name = tx.table("users").where_eq("id", 2).value_string("name").await.unwrap();
+    let val_name = tx
+        .table("users")
+        .where_eq("id", 2)
+        .value_string("name")
+        .await
+        .unwrap();
     assert_eq!(val_name.as_deref(), Some("B"));
 
-    let val_views = tx.table("users").where_eq("id", 2).value_int("views").await.unwrap();
+    let val_views = tx
+        .table("users")
+        .where_eq("id", 2)
+        .value_int("views")
+        .await
+        .unwrap();
     assert_eq!(val_views, Some(20));
 
-    let val_missing = tx.table("users").where_eq("id", 9999).value_string("name").await.unwrap();
+    let val_missing = tx
+        .table("users")
+        .where_eq("id", 9999)
+        .value_string("name")
+        .await
+        .unwrap();
     assert_eq!(val_missing, None);
 
-    let names = tx.table("users").order_by("id", "ASC").pluck_string("name").await.unwrap();
+    let names = tx
+        .table("users")
+        .order_by("id", "ASC")
+        .pluck_string("name")
+        .await
+        .unwrap();
     assert_eq!(names, vec!["A", "B", "C"]);
 
-    let ids = tx.table("users").order_by("id", "ASC").pluck_int("id").await.unwrap();
+    let ids = tx
+        .table("users")
+        .order_by("id", "ASC")
+        .pluck_int("id")
+        .await
+        .unwrap();
     assert_eq!(ids, vec![1, 2, 3]);
 
     assert!(tx.table("users").where_eq("id", 2).exists().await.unwrap());
-    assert!(!tx.table("users").where_eq("id", 9999).exists().await.unwrap());
+    assert!(
+        !tx.table("users")
+            .where_eq("id", 9999)
+            .exists()
+            .await
+            .unwrap()
+    );
 
     // 4. Join dengan alias kolom (`posts.title AS post_title`) via Row::string
     let joined = tx
@@ -774,7 +851,7 @@ async fn wp5_table_builder_row_first_as_value_pluck_and_join_alias() {
 
 #[test]
 fn wp6_dialect_snapshots_for_year_month_like_and_subqueries() {
-    use pakem_orm::cond::{compile_conditions, Cond, Ident, Joiner, Op, SubQuery, Value};
+    use pakem_orm::cond::{Cond, Ident, Joiner, Op, SubQuery, Value, compile_conditions};
     use pakem_orm::connection::DatabaseKind;
 
     let col = Ident::parse("created_at", &[]).unwrap();
@@ -784,7 +861,10 @@ fn wp6_dialect_snapshots_for_year_month_like_and_subqueries() {
     let conds = vec![
         (Joiner::And, Cond::YearEq(col.clone(), 2026)),
         (Joiner::And, Cond::MonthEq(col, 12)),
-        (Joiner::And, Cond::LikeEscaped(title, false, "%100\\%%".to_string())),
+        (
+            Joiner::And,
+            Cond::LikeEscaped(title, false, "%100\\%%".to_string()),
+        ),
         (
             Joiner::And,
             Cond::InSubquery(
@@ -863,14 +943,26 @@ async fn wp6_comparisons_text_escape_search_and_sort_whitelist() {
     .unwrap();
 
     // contains("title", "100%") hanya boleh cocok "Diskon 100% Mantap", bukan "1000"!
-    let matched = Post::query(&pool).contains("title", "100%").get().await.unwrap();
+    let matched = Post::query(&pool)
+        .contains("title", "100%")
+        .get()
+        .await
+        .unwrap();
     assert_eq!(matched.len(), 1);
     assert_eq!(matched[0].title, "Diskon 100% Mantap");
 
-    let starts = Post::query(&pool).starts_with("title", "Diskon 100%").get().await.unwrap();
+    let starts = Post::query(&pool)
+        .starts_with("title", "Diskon 100%")
+        .get()
+        .await
+        .unwrap();
     assert_eq!(starts.len(), 1);
 
-    let ends = Post::query(&pool).ends_with("title", "100% Mantap").get().await.unwrap();
+    let ends = Post::query(&pool)
+        .ends_with("title", "100% Mantap")
+        .get()
+        .await
+        .unwrap();
     assert_eq!(ends.len(), 1);
 
     // where_gt, where_gte, where_lt, where_lte, where_not, where_column
@@ -884,7 +976,11 @@ async fn wp6_comparisons_text_escape_search_and_sort_whitelist() {
         .unwrap();
     assert_eq!(gt_rows.len(), 4); // views 80, 75, 50, 40
 
-    let col_cmp = Post::query(&pool).where_column("views", ">", "user_id").count().await.unwrap();
+    let col_cmp = Post::query(&pool)
+        .where_column("views", ">", "user_id")
+        .count()
+        .await
+        .unwrap();
     assert!(col_cmp >= 6);
 
     // search across multiple columns
@@ -910,7 +1006,10 @@ async fn wp6_comparisons_text_escape_search_and_sort_whitelist() {
 
     // in_random_order
     let rand_sql = Post::query(&pool).in_random_order().to_sql();
-    assert!(rand_sql.contains("ORDER BY RANDOM()"), "sql was: {rand_sql}");
+    assert!(
+        rand_sql.contains("ORDER BY RANDOM()"),
+        "sql was: {rand_sql}"
+    );
 }
 
 fn scope_active_users(q: QueryBuilder<'_, User>) -> QueryBuilder<'_, User> {
@@ -925,12 +1024,22 @@ async fn wp6_chrono_subqueries_relations_scope_and_when_some() {
 
     // 1. Chrono NaiveDate + where_year + where_month + where_between
     let today = chrono::Utc::now().date_naive();
-    let by_date = Post::query(&pool).where_date("created_at", today).count().await.unwrap();
+    let by_date = Post::query(&pool)
+        .where_date("created_at", today)
+        .count()
+        .await
+        .unwrap();
     assert!(by_date >= 5);
 
     let year_cnt = Post::query(&pool)
-        .where_year("created_at", today.format("%Y").to_string().parse::<i32>().unwrap())
-        .where_month("created_at", today.format("%m").to_string().parse::<u32>().unwrap())
+        .where_year(
+            "created_at",
+            today.format("%Y").to_string().parse::<i32>().unwrap(),
+        )
+        .where_month(
+            "created_at",
+            today.format("%m").to_string().parse::<u32>().unwrap(),
+        )
         .count()
         .await
         .unwrap();
@@ -938,11 +1047,15 @@ async fn wp6_chrono_subqueries_relations_scope_and_when_some() {
 
     let d1 = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
     let d2 = NaiveDate::from_ymd_opt(2030, 12, 31).unwrap();
-    let between_sql = Post::query(&pool).where_between("created_at", d1, d2).to_sql();
+    let between_sql = Post::query(&pool)
+        .where_between("created_at", d1, d2)
+        .to_sql();
     assert!(between_sql.contains("created_at BETWEEN ? AND ?"));
 
     // 2. Subquery: where_exists, where_not_exists, where_in_query
-    let sub_posts = Post::query(&pool).select("user_id").where_eq("status", "draft");
+    let sub_posts = Post::query(&pool)
+        .select("user_id")
+        .where_eq("status", "draft");
     let users_with_draft = User::query(&pool)
         .where_in_query("id", sub_posts)
         .get()
@@ -955,13 +1068,19 @@ async fn wp6_chrono_subqueries_relations_scope_and_when_some() {
         .select("1")
         .where_column("posts.user_id", "=", "users.id")
         .where_eq("status", "draft");
-    let users_exists = User::query(&pool).where_exists(sub_exists).get().await.unwrap();
+    let users_exists = User::query(&pool)
+        .where_exists(sub_exists)
+        .get()
+        .await
+        .unwrap();
     assert_eq!(users_exists.len(), 1);
     assert_eq!(users_exists[0].id, 3);
 
     // 3. Relasi: where_has_where & has_count
     let has_published = User::query(&pool)
-        .where_has_where("posts", "user_id", "id", |q| q.where_eq("status", "published"))
+        .where_has_where("posts", "user_id", "id", |q| {
+            q.where_eq("status", "published")
+        })
         .get()
         .await
         .unwrap();
@@ -1003,13 +1122,29 @@ async fn wp6_results_sole_cursor_paginate_chunk_by_id_and_table_helpers() {
     assert!(User::query(&pool).sole().await.is_err());
 
     // 2. value_string, value_int, value_float, pluck_int, sum_i64, sum_decimal
-    let v_str = User::query(&pool).where_eq("id", 2).value_string("name").await.unwrap();
+    let v_str = User::query(&pool)
+        .where_eq("id", 2)
+        .value_string("name")
+        .await
+        .unwrap();
     assert_eq!(v_str.as_deref(), Some("B"));
-    let v_int = User::query(&pool).where_eq("id", 2).value_int("views").await.unwrap();
+    let v_int = User::query(&pool)
+        .where_eq("id", 2)
+        .value_int("views")
+        .await
+        .unwrap();
     assert_eq!(v_int, Some(20));
-    let v_flt = User::query(&pool).where_eq("id", 2).value_float("views").await.unwrap();
+    let v_flt = User::query(&pool)
+        .where_eq("id", 2)
+        .value_float("views")
+        .await
+        .unwrap();
     assert_eq!(v_flt, Some(20.0));
-    let p_int = User::query(&pool).order_by("id", "ASC").pluck_int("id").await.unwrap();
+    let p_int = User::query(&pool)
+        .order_by("id", "ASC")
+        .pluck_int("id")
+        .await
+        .unwrap();
     assert_eq!(p_int, vec![2, 3]);
     let s_i64 = User::query(&pool).sum_i64("views").await.unwrap();
     assert_eq!(s_i64, 25);
@@ -1017,11 +1152,17 @@ async fn wp6_results_sole_cursor_paginate_chunk_by_id_and_table_helpers() {
     assert_eq!(s_dec.to_string(), "25");
 
     // 3. cursor_paginate
-    let page1 = Post::query(&pool).cursor_paginate("id", None, 2).await.unwrap();
+    let page1 = Post::query(&pool)
+        .cursor_paginate("id", None, 2)
+        .await
+        .unwrap();
     assert_eq!(page1.items.len(), 2);
     assert!(page1.has_more);
     assert_eq!(page1.next_cursor, Some(2));
-    let page2 = Post::query(&pool).cursor_paginate("id", page1.next_cursor, 2).await.unwrap();
+    let page2 = Post::query(&pool)
+        .cursor_paginate("id", page1.next_cursor, 2)
+        .await
+        .unwrap();
     assert_eq!(page2.items.len(), 2);
     assert_eq!(page2.items[0].id, 3);
 

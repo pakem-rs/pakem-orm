@@ -64,7 +64,7 @@ pub async fn sqlite_pool() -> DatabasePool {
             deleted_at TEXT
         )"#,
     )
-    .execute(&pool.pool)
+    .execute(pool.sqlite().expect("native sqlite pool"))
     .await
     .unwrap();
 
@@ -80,7 +80,7 @@ pub async fn sqlite_pool() -> DatabasePool {
             deleted_at TEXT
         )"#,
     )
-    .execute(&pool.pool)
+    .execute(pool.sqlite().expect("native sqlite pool"))
     .await
     .unwrap();
 
@@ -90,7 +90,7 @@ pub async fn sqlite_pool() -> DatabasePool {
             name TEXT NOT NULL
         )"#,
     )
-    .execute(&pool.pool)
+    .execute(pool.sqlite().expect("native sqlite pool"))
     .await
     .unwrap();
 
@@ -101,7 +101,7 @@ pub async fn sqlite_pool() -> DatabasePool {
             kode_pegawai CHAR(10) NOT NULL
         )"#,
     )
-    .execute(&pool.pool)
+    .execute(pool.sqlite().expect("native sqlite pool"))
     .await
     .unwrap();
 
@@ -112,7 +112,7 @@ pub async fn sqlite_pool() -> DatabasePool {
          (2, 'B', 'b@pakem.dev', 'active', 20, NULL),
          (3, 'C', 'c@pakem.dev', 'nonaktif', 5, NULL)",
     )
-    .execute(&pool.pool)
+    .execute(pool.sqlite().expect("native sqlite pool"))
     .await
     .unwrap();
 
@@ -127,7 +127,7 @@ pub async fn sqlite_pool() -> DatabasePool {
          (6, 3, 'Draft 6', 'draft', 5, NULL),
          (7, 2, 'Deleted 7', 'published', 99, '2026-01-01 00:00:00')",
     )
-    .execute(&pool.pool)
+    .execute(pool.sqlite().expect("native sqlite pool"))
     .await
     .unwrap();
 
@@ -139,13 +139,13 @@ pub async fn sqlite_pool() -> DatabasePool {
          (3, 'orm'),
          (4, 'sql')",
     )
-    .execute(&pool.pool)
+    .execute(pool.sqlite().expect("native sqlite pool"))
     .await
     .unwrap();
 
     // Seed profiles: 1 row dengan spasi di kanan pada CHAR(10)
     sqlx::query("INSERT INTO profiles (id, user_id, kode_pegawai) VALUES (1, 2, 'PEG001    ')")
-        .execute(&pool.pool)
+        .execute(pool.sqlite().expect("native sqlite pool"))
         .await
         .unwrap();
 
@@ -157,7 +157,7 @@ pub async fn sqlite_pool() -> DatabasePool {
             deleted_at TEXT
         )"#,
     )
-    .execute(&pool.pool)
+    .execute(pool.sqlite().expect("native sqlite pool"))
     .await
     .unwrap();
 
@@ -167,7 +167,7 @@ pub async fn sqlite_pool() -> DatabasePool {
          (2, 1, 'Komentar 2', NULL),
          (3, 4, 'Komentar 3 (deleted)', '2026-01-01 00:00:00')",
     )
-    .execute(&pool.pool)
+    .execute(pool.sqlite().expect("native sqlite pool"))
     .await
     .unwrap();
 

@@ -1,7 +1,5 @@
 use pakem_derive::PakemModel;
-use pakem_orm::{
-    compile_raw_placeholders, DatabaseKind, DatabasePool, Expr, NativeBind, DB,
-};
+use pakem_orm::{DB, DatabaseKind, DatabasePool, Expr, NativeBind, compile_raw_placeholders};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PakemModel)]
@@ -23,7 +21,8 @@ fn wp4_compile_cast_column_and_expr_conversions() {
 
 #[test]
 fn wp5_compile_raw_placeholders_skips_strings_and_comments() {
-    let sql = "SELECT '?' AS literal, /* why? */ kd -- comment ?\nFROM pegawai WHERE id = ? AND kd = ?";
+    let sql =
+        "SELECT '?' AS literal, /* why? */ kd -- comment ?\nFROM pegawai WHERE id = ? AND kd = ?";
 
     let mssql = compile_raw_placeholders(sql, DatabaseKind::Mssql);
     assert_eq!(
@@ -50,7 +49,8 @@ fn wp5_compile_raw_placeholders_skips_strings_and_comments() {
 
 #[tokio::test]
 async fn wp4_wp5_sqlite_cast_raw_exec_and_bytes() {
-    let _ = sqlx::any::install_default_drivers();
+    #[cfg(feature = "any-fallback")]
+    sqlx::any::install_default_drivers();
     let pool = DatabasePool::connect("sqlite:file:phase7_cast_raw_test?mode=memory&cache=shared")
         .await
         .expect("connect sqlite memory");
@@ -97,7 +97,11 @@ async fn wp4_wp5_sqlite_cast_raw_exec_and_bytes() {
 
     // WP4: Invalid cast type must be rejected safely
     let invalid_cast = PegawaiCast::query(&pool)
-        .where_col(PegawaiCast::KD_PEGAWAI.cast("VARCHAR(50); DROP TABLE pegawai").eq("PG-001"))
+        .where_col(
+            PegawaiCast::KD_PEGAWAI
+                .cast("VARCHAR(50); DROP TABLE pegawai")
+                .eq("PG-001"),
+        )
         .get()
         .await;
     assert!(invalid_cast.is_err());

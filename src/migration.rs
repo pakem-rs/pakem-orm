@@ -1,5 +1,6 @@
 use crate::connection::DatabaseKind;
 use regex::Regex;
+#[cfg(feature = "any-fallback")]
 use sqlx::{Any, Pool};
 use std::{fs, path::Path, sync::LazyLock};
 
@@ -17,6 +18,7 @@ static RE_CREATE_TABLE: LazyLock<Regex> = LazyLock::new(|| {
 /// Jalankan semua file migrasi dari direktori `database/migrations/`
 /// secara berurutan. Mendukung multi-database (SQLite, MySQL, Postgres).
 /// Menggunakan tabel tunggal terstandarisasi `_pakem_migrations`.
+#[cfg(feature = "any-fallback")]
 pub async fn run_migrations(pool: &Pool<Any>, kind: DatabaseKind) -> Result<(), sqlx::Error> {
     // 1. Buat tabel tracker migrasi tunggal terpadu (_pakem_migrations) dengan syntax yang sesuai driver
     let create_table_sql = match kind {
@@ -58,20 +60,18 @@ pub async fn run_migrations(pool: &Pool<Any>, kind: DatabaseKind) -> Result<(), 
     sqlx::query(create_table_sql).execute(pool).await?;
 
     // Kompatibilitas balik: Cek apakah ada tabel warisan _migrations dari versi sebelumnya
-    let legacy_applied: Vec<String> = sqlx::query_scalar::<_, String>(
-        "SELECT name FROM _migrations"
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
+    let legacy_applied: Vec<String> =
+        sqlx::query_scalar::<_, String>("SELECT name FROM _migrations")
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
 
     // Ambil daftar migrasi yang sudah tercatat di _pakem_migrations
-    let mut applied_migrations: Vec<String> = sqlx::query_scalar::<_, String>(
-        "SELECT migration_name FROM _pakem_migrations"
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
+    let mut applied_migrations: Vec<String> =
+        sqlx::query_scalar::<_, String>("SELECT migration_name FROM _pakem_migrations")
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
 
     // Migrasikan riwayat lama jika ada
     for leg in &legacy_applied {
@@ -90,7 +90,9 @@ pub async fn run_migrations(pool: &Pool<Any>, kind: DatabaseKind) -> Result<(), 
 
     // Bersihkan tabel legacy _migrations agar tidak ada duplikasi tabel di database pengguna
     if !legacy_applied.is_empty() {
-        let _ = sqlx::query("DROP TABLE IF EXISTS _migrations").execute(pool).await;
+        let _ = sqlx::query("DROP TABLE IF EXISTS _migrations")
+            .execute(pool)
+            .await;
     }
 
     let migration_dir = Path::new("database/migrations");
@@ -220,10 +222,7 @@ pub async fn run_migrations(pool: &Pool<Any>, kind: DatabaseKind) -> Result<(), 
         } else {
             "INSERT INTO _pakem_migrations (migration_name, batch) VALUES (?, 1)"
         };
-        sqlx::query(insert_sql)
-            .bind(&name)
-            .execute(pool)
-            .await?;
+        sqlx::query(insert_sql).bind(&name).execute(pool).await?;
 
         println!("  ✅ Migrated: {}", name);
     }
@@ -232,17 +231,18 @@ pub async fn run_migrations(pool: &Pool<Any>, kind: DatabaseKind) -> Result<(), 
 }
 
 pub async fn migrate_status(pool: &Pool<Any>) -> Result<(), sqlx::Error> {
-    let applied_migrations: Vec<String> =
-        match sqlx::query_scalar::<_, String>("SELECT migration_name FROM _pakem_migrations ORDER BY id ASC")
-            .fetch_all(pool)
-            .await
-        {
-            Ok(v) => v,
-            Err(_) => {
-                println!("⚠️  Tabel _pakem_migrations tidak ditemukan atau belum diinisialisasi.");
-                return Ok(());
-            }
-        };
+    let applied_migrations: Vec<String> = match sqlx::query_scalar::<_, String>(
+        "SELECT migration_name FROM _pakem_migrations ORDER BY id ASC",
+    )
+    .fetch_all(pool)
+    .await
+    {
+        Ok(v) => v,
+        Err(_) => {
+            println!("⚠️  Tabel _pakem_migrations tidak ditemukan atau belum diinisialisasi.");
+            return Ok(());
+        }
+    };
 
     let migration_dir = Path::new("database/migrations");
     if !migration_dir.exists() {

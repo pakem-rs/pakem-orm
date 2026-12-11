@@ -46,7 +46,11 @@ async fn wp3_lazy_column_excluded_from_default_select_and_loaded_via_value_and_b
 
     // 1. #[pakem(lazy)] kolom `foto` TIDAK ikut dalam SELECT bawaan to_sql()
     let sql = PegawaiLazy::native(&pool).to_sql();
-    assert!(!sql.contains("foto"), "kolom lazy tidak boleh ikut SELECT bawaan: {}", sql);
+    assert!(
+        !sql.contains("foto"),
+        "kolom lazy tidak boleh ikut SELECT bawaan: {}",
+        sql
+    );
     assert_eq!(PegawaiLazy::LAZY_COLUMNS, &["foto"]);
 
     // 2. get() mengisi field lazy dengan Default (None) tanpa mengangkut BLOB
