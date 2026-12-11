@@ -1,6 +1,6 @@
 [package]
 name = "pakem-orm"
-version = "0.5.2"
+version = "0.5.4"
 edition = "2024"
 rust-version = "1.85"
 description = "Standalone Eloquent-style async ORM for Rust with compile-time SQL, typed columns, and native SQLx pool execution"
@@ -19,7 +19,7 @@ path = "src/lib.rs"
 all-features = true
 
 [dependencies]
-pakem-derive = { version = "1.3.2" }
+pakem-derive = { version = "1.3.3" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }
