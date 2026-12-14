@@ -6,6 +6,17 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [0.6.0] - 2026-12-14
+
+### ✨ Phase 10 — `Search` Multi-Kolom Aman Wildcard & Sequence Atomik (`pakem_sequences`)
+- **`Search` & `TableQueryBuilder::where_search` (`src/search.rs`, `src/transaction.rs`)**:
+  - Menambahkan builder `Search::new(term).columns([...]).related(table, fk, pk, [...])` dengan validasi identifier 1–4 bagian, pembatasan panjang 100 karakter, serta escape `%`, `_`, dan `\`.
+  - Mendukung mode `.starts_with()`, `.exact()`, dan `.words()` (`AND` antar kata, `OR` antar kolom), memakai `ILIKE` di PostgreSQL dan `LIKE ... ESCAPE '\'` di SQLite/MySQL/SQL Server, terbungkus dalam `Cond::Group` yang aman.
+- **Atomic Sequence (`Transaction::ensure_sequences_table`, `next_sequence`, `seed_sequence`)**:
+  - Menambahkan operasi sequence atomik lintas dialek di `pakem_sequences` (`ON CONFLICT ... RETURNING` untuk SQLite/PostgreSQL, `LAST_INSERT_ID(last_value + 1)` pada koneksi yang sama untuk MySQL/MariaDB, dan `MERGE ... WITH (HOLDLOCK) ... OUTPUT INSERTED.last_value` untuk SQL Server).
+
+---
+
 ## [0.5.4] - 2026-12-12
 
 ### 🐛 Perbaikan Kompilasi `--all-features` (`pg-fast` & `any-fallback`)

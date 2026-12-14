@@ -17,6 +17,7 @@ pub mod orm;
 pub mod row;
 pub mod row_decoder;
 pub mod schema;
+pub mod search;
 pub mod seeder;
 pub mod transaction;
 pub mod typed;
@@ -37,6 +38,7 @@ pub use native::{
 pub use observer::{AutoHash, AutoSlug, ModelLifecycle, Observer};
 pub use orm::{CursorPaginator, LengthAwarePaginator, OrmResult, QueryBuilder, RelationFilter};
 pub use row::{Row, serde_helpers as serde};
+pub use search::{Search, SearchMode};
 pub use seeder::{DatabaseSeeder, Seeder, SeederRegistry, call_seeder};
 pub use transaction::{TableQueryBuilder, Transaction};
 pub use typed::{Column, ColumnValue, Condition, Order};

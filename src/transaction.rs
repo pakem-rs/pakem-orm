@@ -515,6 +515,309 @@ impl Transaction {
             .await?
             .ok_or_else(|| sqlx::Error::RowNotFound)
     }
+
+    /// Pastikan tabel `pakem_sequences` tersedia di database saat ini.
+    pub async fn ensure_sequences_table(&self) -> Result<(), sqlx::Error> {
+        let ddl = match self.kind {
+            DatabaseKind::MySql => {
+                "CREATE TABLE IF NOT EXISTS pakem_sequences (\
+                 name VARCHAR(100) NOT NULL, \
+                 scope VARCHAR(50) NOT NULL, \
+                 last_value BIGINT NOT NULL, \
+                 updated_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, \
+                 PRIMARY KEY (name, scope)\
+                 )"
+            }
+            DatabaseKind::Mssql => {
+                "IF OBJECT_ID(N'pakem_sequences', N'U') IS NULL \
+                 CREATE TABLE pakem_sequences (\
+                 name NVARCHAR(100) NOT NULL, \
+                 scope NVARCHAR(50) NOT NULL, \
+                 last_value BIGINT NOT NULL, \
+                 updated_at DATETIME2 NULL, \
+                 CONSTRAINT PK_pakem_sequences PRIMARY KEY (name, scope)\
+                 )"
+            }
+            _ => {
+                "CREATE TABLE IF NOT EXISTS pakem_sequences (\
+                 name VARCHAR(100) NOT NULL, \
+                 scope VARCHAR(50) NOT NULL, \
+                 last_value BIGINT NOT NULL, \
+                 updated_at TIMESTAMP NULL, \
+                 PRIMARY KEY (name, scope)\
+                 )"
+            }
+        };
+        self.execute_raw(ddl).await?;
+        Ok(())
+    }
+
+    /// Naikkan dan kembalikan nomor urut berikutnya secara atomik untuk `(name, scope)`
+    /// pada koneksi/transaksi aktif ini.
+    pub async fn next_sequence(&self, name: &str, scope: &str) -> Result<i64, sqlx::Error> {
+        let mut lock = self.inner.lock().await;
+        match &mut *lock {
+            #[cfg(feature = "sqlite")]
+            TxInner::Sqlite(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                let next: i64 = sqlx::query_scalar(
+                    "INSERT INTO pakem_sequences (name, scope, last_value, updated_at) \
+                     VALUES (?1, ?2, 1, CURRENT_TIMESTAMP) \
+                     ON CONFLICT (name, scope) DO UPDATE \
+                     SET last_value = pakem_sequences.last_value + 1, updated_at = CURRENT_TIMESTAMP \
+                     RETURNING last_value",
+                )
+                .bind(name)
+                .bind(scope)
+                .fetch_one(&mut **tx)
+                .await?;
+                Ok(next)
+            }
+            #[cfg(feature = "postgres")]
+            TxInner::Postgres(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                let next: i64 = sqlx::query_scalar(
+                    "INSERT INTO pakem_sequences (name, scope, last_value, updated_at) \
+                     VALUES ($1, $2, 1, NOW()) \
+                     ON CONFLICT (name, scope) DO UPDATE \
+                     SET last_value = pakem_sequences.last_value + 1, updated_at = NOW() \
+                     RETURNING last_value",
+                )
+                .bind(name)
+                .bind(scope)
+                .fetch_one(&mut **tx)
+                .await?;
+                Ok(next)
+            }
+            #[cfg(feature = "mysql")]
+            TxInner::MySql(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                sqlx::query(
+                    "INSERT INTO pakem_sequences (name, scope, last_value) \
+                     VALUES (?, ?, LAST_INSERT_ID(1)) \
+                     ON DUPLICATE KEY UPDATE last_value = LAST_INSERT_ID(last_value + 1)",
+                )
+                .bind(name)
+                .bind(scope)
+                .execute(&mut **tx)
+                .await?;
+                let next: u64 = sqlx::query_scalar("SELECT LAST_INSERT_ID()")
+                    .fetch_one(&mut **tx)
+                    .await?;
+                Ok(next as i64)
+            }
+            #[cfg(feature = "any-fallback")]
+            TxInner::Sqlx(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                match self.kind {
+                    DatabaseKind::MySql => {
+                        sqlx::query(
+                            "INSERT INTO pakem_sequences (name, scope, last_value) \
+                             VALUES (?, ?, LAST_INSERT_ID(1)) \
+                             ON DUPLICATE KEY UPDATE last_value = LAST_INSERT_ID(last_value + 1)",
+                        )
+                        .bind(name)
+                        .bind(scope)
+                        .execute(&mut **tx)
+                        .await?;
+                        let next: i64 = sqlx::query_scalar("SELECT CAST(LAST_INSERT_ID() AS SIGNED)")
+                            .fetch_one(&mut **tx)
+                            .await?;
+                        Ok(next)
+                    }
+                    DatabaseKind::Postgres => {
+                        let next: i64 = sqlx::query_scalar(
+                            "INSERT INTO pakem_sequences (name, scope, last_value, updated_at) \
+                             VALUES ($1, $2, 1, NOW()) \
+                             ON CONFLICT (name, scope) DO UPDATE \
+                             SET last_value = pakem_sequences.last_value + 1, updated_at = NOW() \
+                             RETURNING last_value",
+                        )
+                        .bind(name)
+                        .bind(scope)
+                        .fetch_one(&mut **tx)
+                        .await?;
+                        Ok(next)
+                    }
+                    _ => {
+                        let next: i64 = sqlx::query_scalar(
+                            "INSERT INTO pakem_sequences (name, scope, last_value, updated_at) \
+                             VALUES (?1, ?2, 1, CURRENT_TIMESTAMP) \
+                             ON CONFLICT (name, scope) DO UPDATE \
+                             SET last_value = pakem_sequences.last_value + 1, updated_at = CURRENT_TIMESTAMP \
+                             RETURNING last_value",
+                        )
+                        .bind(name)
+                        .bind(scope)
+                        .fetch_one(&mut **tx)
+                        .await?;
+                        Ok(next)
+                    }
+                }
+            }
+            #[cfg(feature = "mssql")]
+            TxInner::Mssql(opt) => {
+                let conn = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                let sql = "MERGE pakem_sequences WITH (HOLDLOCK) AS t \
+                           USING (SELECT @P1 AS name, @P2 AS scope) AS s \
+                           ON t.name = s.name AND t.scope = s.scope \
+                           WHEN MATCHED THEN UPDATE SET last_value = t.last_value + 1, updated_at = SYSUTCDATETIME() \
+                           WHEN NOT MATCHED THEN INSERT (name, scope, last_value, updated_at) \
+                           VALUES (s.name, s.scope, 1, SYSUTCDATETIME()) \
+                           OUTPUT INSERTED.last_value;";
+                let mut q = tiberius::Query::new(sql);
+                q.bind(name);
+                q.bind(scope);
+                let row = q
+                    .query(&mut **conn)
+                    .await
+                    .map_err(|e| sqlx::Error::Configuration(format!("MSSQL sequence error: {}", e).into()))?
+                    .into_row()
+                    .await
+                    .map_err(|e| sqlx::Error::Configuration(format!("MSSQL sequence row error: {}", e).into()))?
+                    .ok_or_else(|| sqlx::Error::RowNotFound)?;
+                let val: i64 = row.get::<i64, _>(0).ok_or_else(|| sqlx::Error::RowNotFound)?;
+                Ok(val)
+            }
+        }
+    }
+
+    /// Set nilai awal `last_value` untuk `(name, scope)` di `pakem_sequences` (idempoten).
+    pub async fn seed_sequence(&self, name: &str, scope: &str, value: i64) -> Result<(), sqlx::Error> {
+        let mut lock = self.inner.lock().await;
+        match &mut *lock {
+            #[cfg(feature = "sqlite")]
+            TxInner::Sqlite(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                sqlx::query(
+                    "INSERT INTO pakem_sequences (name, scope, last_value, updated_at) \
+                     VALUES (?1, ?2, ?3, CURRENT_TIMESTAMP) \
+                     ON CONFLICT (name, scope) DO UPDATE \
+                     SET last_value = excluded.last_value, updated_at = CURRENT_TIMESTAMP",
+                )
+                .bind(name)
+                .bind(scope)
+                .bind(value)
+                .execute(&mut **tx)
+                .await?;
+                Ok(())
+            }
+            #[cfg(feature = "postgres")]
+            TxInner::Postgres(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                sqlx::query(
+                    "INSERT INTO pakem_sequences (name, scope, last_value, updated_at) \
+                     VALUES ($1, $2, $3, NOW()) \
+                     ON CONFLICT (name, scope) DO UPDATE \
+                     SET last_value = excluded.last_value, updated_at = NOW()",
+                )
+                .bind(name)
+                .bind(scope)
+                .bind(value)
+                .execute(&mut **tx)
+                .await?;
+                Ok(())
+            }
+            #[cfg(feature = "mysql")]
+            TxInner::MySql(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                sqlx::query(
+                    "INSERT INTO pakem_sequences (name, scope, last_value) \
+                     VALUES (?, ?, ?) \
+                     ON DUPLICATE KEY UPDATE last_value = VALUES(last_value)",
+                )
+                .bind(name)
+                .bind(scope)
+                .bind(value)
+                .execute(&mut **tx)
+                .await?;
+                Ok(())
+            }
+            #[cfg(feature = "any-fallback")]
+            TxInner::Sqlx(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                match self.kind {
+                    DatabaseKind::MySql => {
+                        sqlx::query(
+                            "INSERT INTO pakem_sequences (name, scope, last_value) \
+                             VALUES (?, ?, ?) \
+                             ON DUPLICATE KEY UPDATE last_value = VALUES(last_value)",
+                        )
+                        .bind(name)
+                        .bind(scope)
+                        .bind(value)
+                        .execute(&mut **tx)
+                        .await?;
+                    }
+                    DatabaseKind::Postgres => {
+                        sqlx::query(
+                            "INSERT INTO pakem_sequences (name, scope, last_value, updated_at) \
+                             VALUES ($1, $2, $3, NOW()) \
+                             ON CONFLICT (name, scope) DO UPDATE \
+                             SET last_value = excluded.last_value, updated_at = NOW()",
+                        )
+                        .bind(name)
+                        .bind(scope)
+                        .bind(value)
+                        .execute(&mut **tx)
+                        .await?;
+                    }
+                    _ => {
+                        sqlx::query(
+                            "INSERT INTO pakem_sequences (name, scope, last_value, updated_at) \
+                             VALUES (?1, ?2, ?3, CURRENT_TIMESTAMP) \
+                             ON CONFLICT (name, scope) DO UPDATE \
+                             SET last_value = excluded.last_value, updated_at = CURRENT_TIMESTAMP",
+                        )
+                        .bind(name)
+                        .bind(scope)
+                        .bind(value)
+                        .execute(&mut **tx)
+                        .await?;
+                    }
+                }
+                Ok(())
+            }
+            #[cfg(feature = "mssql")]
+            TxInner::Mssql(opt) => {
+                let conn = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                let sql = "MERGE pakem_sequences WITH (HOLDLOCK) AS t \
+                           USING (SELECT @P1 AS name, @P2 AS scope, @P3 AS val) AS s \
+                           ON t.name = s.name AND t.scope = s.scope \
+                           WHEN MATCHED THEN UPDATE SET last_value = s.val, updated_at = SYSUTCDATETIME() \
+                           WHEN NOT MATCHED THEN INSERT (name, scope, last_value, updated_at) \
+                           VALUES (s.name, s.scope, s.val, SYSUTCDATETIME());";
+                let mut q = tiberius::Query::new(sql);
+                q.bind(name);
+                q.bind(scope);
+                q.bind(value);
+                q.execute(&mut **conn)
+                    .await
+                    .map_err(|e| sqlx::Error::Configuration(format!("MSSQL seed sequence error: {}", e).into()))?;
+                Ok(())
+            }
+        }
+    }
 }
 
 impl Drop for Transaction {
@@ -1318,6 +1621,26 @@ impl TableQueryBuilder {
         match Ident::parse(column, &[]) {
             Ok(ident) => self.conds.push((Joiner::Or, Cond::Null(ident, true))),
             Err(e) => self.record_error(e),
+        }
+        self
+    }
+
+    /// Tambahkan pencarian banyak kolom & relasi aman wildcard lewat [`crate::search::Search`].
+    /// Bila kata kunci kosong, builder dikembalikan apa adanya tanpa menambah kondisi.
+    pub fn where_search(mut self, search: crate::search::Search) -> Self {
+        let qualify = if self.joins.is_empty() {
+            None
+        } else {
+            Some(self.base_ref())
+        };
+        match search.compile(self.tx.kind(), qualify) {
+            Ok(Some(cond)) => {
+                self.conds.push((Joiner::And, cond));
+            }
+            Ok(None) => {}
+            Err(err) => {
+                self.record_error(err);
+            }
         }
         self
     }
