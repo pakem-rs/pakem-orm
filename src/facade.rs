@@ -436,6 +436,20 @@ pub(crate) async fn execute_raw_rows(
     compiled_sql: &str,
     binds: &[NativeBind<'_>],
 ) -> Result<Vec<Row>, sqlx::Error> {
+    if let Some(tx) = crate::ambient::current_tx() {
+        return tx.fetch_native_raw(compiled_sql, binds).await;
+    }
+    let start = std::time::Instant::now();
+    let res = execute_raw_rows_on_pool(pool, compiled_sql, binds).await;
+    crate::ambient::record_query_telemetry(compiled_sql, start.elapsed());
+    res
+}
+
+async fn execute_raw_rows_on_pool(
+    pool: &DatabasePool,
+    compiled_sql: &str,
+    binds: &[NativeBind<'_>],
+) -> Result<Vec<Row>, sqlx::Error> {
     #[cfg(feature = "mssql")]
     if pool.kind == DatabaseKind::Mssql {
         let mssql_pool = pool.mssql().ok_or_else(|| {
@@ -488,6 +502,20 @@ pub(crate) async fn execute_raw_rows(
 }
 
 pub(crate) async fn execute_raw_mutation(
+    pool: &DatabasePool,
+    compiled_sql: &str,
+    binds: &[NativeBind<'_>],
+) -> Result<u64, sqlx::Error> {
+    if let Some(tx) = crate::ambient::current_tx() {
+        return tx.exec_native_raw(compiled_sql, binds).await;
+    }
+    let start = std::time::Instant::now();
+    let res = execute_raw_mutation_on_pool(pool, compiled_sql, binds).await;
+    crate::ambient::record_query_telemetry(compiled_sql, start.elapsed());
+    res
+}
+
+async fn execute_raw_mutation_on_pool(
     pool: &DatabasePool,
     compiled_sql: &str,
     binds: &[NativeBind<'_>],

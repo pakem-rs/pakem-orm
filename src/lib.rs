@@ -1,3 +1,4 @@
+pub mod ambient;
 pub mod audit;
 pub mod cond;
 pub mod connection;
@@ -14,6 +15,7 @@ pub mod mssql_adapter;
 pub mod native;
 pub mod observer;
 pub mod orm;
+pub mod pivot;
 pub mod row;
 pub mod row_decoder;
 pub mod schema;
@@ -22,6 +24,10 @@ pub mod seeder;
 pub mod transaction;
 pub mod typed;
 
+pub use ambient::{
+    TxHook, current_tx, run_transactional_on, tx_on_commit, tx_on_rollback,
+    warn_if_ambient_tx_write,
+};
 pub use audit::{Audit, AuditLog, AuditRecordBuilder};
 pub use connection::{DatabaseKind, DatabasePool, Db, PoolConfig};
 pub use expr::{
@@ -36,7 +42,10 @@ pub use native::{
     IntoNativeBind, NativeBind, NativeQueryBuilder, batch_load_belongs_to, batch_load_has_many,
 };
 pub use observer::{AutoHash, AutoSlug, ModelLifecycle, Observer};
-pub use orm::{CursorPaginator, LengthAwarePaginator, OrmResult, QueryBuilder, RelationFilter};
+pub use orm::{
+    CursorPaginator, LengthAwarePaginator, OrmResult, PublishStats, QueryBuilder, RelationFilter,
+};
+pub use pivot::{PivotSync, SyncReport, find_or_create_by_names};
 pub use row::{Row, serde_helpers as serde};
 pub use search::{Search, SearchMode};
 pub use seeder::{DatabaseSeeder, Seeder, SeederRegistry, call_seeder};
@@ -54,12 +63,16 @@ pub mod database {
     #[cfg(feature = "any-fallback")]
     pub use crate::migration;
     pub use crate::{
-        audit, cond, connection, expr, facade, factory, faker, grammar, ident, model,
-        mssql_adapter, native, observer, orm, row, row_decoder, schema, seeder, transaction, typed,
+        ambient, audit, cond, connection, expr, facade, factory, faker, grammar, ident, model,
+        mssql_adapter, native, observer, orm, pivot, row, row_decoder, schema, seeder,
+        transaction, typed,
     };
 }
 
 pub mod prelude {
+    pub use crate::ambient::{
+        TxHook, current_tx, run_transactional_on, tx_on_commit, tx_on_rollback,
+    };
     pub use crate::audit::{Audit, AuditLog, AuditRecordBuilder};
     pub use crate::cond::{Compiled, Cond, Ident, Joiner, Op, SubQuery, Value};
     pub use crate::connection::{DatabaseKind, DatabasePool, Db, PoolConfig};
@@ -76,8 +89,10 @@ pub mod prelude {
     };
     pub use crate::observer::{AutoHash, AutoSlug, ModelLifecycle, Observer};
     pub use crate::orm::{
-        CursorPaginator, LengthAwarePaginator, OrmResult, QueryBuilder, RelationFilter,
+        CursorPaginator, LengthAwarePaginator, OrmResult, PublishStats, QueryBuilder,
+        RelationFilter,
     };
+    pub use crate::pivot::{PivotSync, SyncReport, find_or_create_by_names};
     pub use crate::row::Row;
     pub use crate::seeder::{DatabaseSeeder, Seeder, SeederRegistry, call_seeder};
     pub use crate::transaction::{TableQueryBuilder, Transaction};

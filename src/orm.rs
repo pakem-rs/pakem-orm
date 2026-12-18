@@ -16,7 +16,15 @@ use std::str::FromStr;
 pub type OrmResult<T> = Result<T, sqlx::Error>;
 
 /// Struct untuk menampung hasil pagination bergaya Laravel LengthAwarePaginator.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Hasil agregasi statistik publikasi dalam satu round-trip query (`agg_counts`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PublishStats {
+    pub total: i64,
+    pub published: i64,
+    pub draft: i64,
+    pub scheduled: i64,
+}
+
 pub struct LengthAwarePaginator<T> {
     pub items: Vec<T>,
     pub total: i64,
@@ -2252,6 +2260,83 @@ where
     /// Check if no matching rows exist.
     pub async fn doesnt_exist(self) -> Result<bool, sqlx::Error> {
         Ok(self.count().await? == 0)
+    }
+
+    /// Hitung statistik status publikasi (`total`, `published`, `draft`, `scheduled`) dalam 1 query.
+    ///
+    /// Setiap `SUM(...)` dibungkus `COALESCE(..., 0)` agar tabel kosong tidak menghasilkan `NULL`.
+    /// Otomatis menyertakan predikat soft-delete (`deleted_at IS NULL`) bila `T::HAS_SOFT_DELETES`.
+    pub async fn agg_counts(
+        &self,
+        date_col: &str,
+        cutoff: &str,
+    ) -> Result<PublishStats, sqlx::Error> {
+        self.check_valid()?;
+        let col_ident = crate::ident::Ident::parse_with_allowed(date_col, self.allowed_columns)
+            .map_err(sqlx::Error::Protocol)?;
+        let col_sql = col_ident.to_sql();
+
+        let mut all_binds: Vec<Value> = vec![
+            Value::Text(cutoff.to_string()),
+            Value::Text(cutoff.to_string()),
+        ];
+
+        let joins_clause = if self.joins.is_empty() {
+            String::new()
+        } else {
+            let compiled_joins = build_joins(&self.joins, self.pool.kind);
+            all_binds.extend(compiled_joins.binds);
+            format!(" {}", compiled_joins.sql)
+        };
+
+        let compiled_where = self.compile_where(true);
+        all_binds.extend(compiled_where.binds);
+        let where_clause = if compiled_where.sql.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", compiled_where.sql)
+        };
+
+        let sql = format!(
+            "SELECT \
+                COUNT(*) AS total, \
+                COALESCE(SUM(CASE WHEN {col} IS NOT NULL AND {col} <= ? THEN 1 ELSE 0 END), 0) AS published, \
+                COALESCE(SUM(CASE WHEN {col} IS NULL THEN 1 ELSE 0 END), 0) AS draft, \
+                COALESCE(SUM(CASE WHEN {col} IS NOT NULL AND {col} > ? THEN 1 ELSE 0 END), 0) AS scheduled \
+             FROM {from}{joins}{where_clause}",
+            col = col_sql,
+            from = self.build_from_clause(),
+            joins = joins_clause,
+            where_clause = where_clause,
+        );
+        let prepared = self.pool.prepare_sql(&sql);
+        let native_binds: Vec<crate::native::NativeBind<'_>> = all_binds
+            .iter()
+            .map(|v| match v {
+                Value::Null => crate::native::NativeBind::Null,
+                Value::Bool(b) => crate::native::NativeBind::Bool(*b),
+                Value::Int(i) => crate::native::NativeBind::I64(*i),
+                Value::UInt(u) => crate::native::NativeBind::U64(*u),
+                Value::Float(f) => crate::native::NativeBind::F64(*f),
+                Value::Text(s) => crate::native::NativeBind::Str(s.as_str()),
+                Value::Bytes(b) => crate::native::NativeBind::Bytes(b.as_slice()),
+                Value::Date(d) => crate::native::NativeBind::Date(*d),
+                Value::DateTime(dt) => crate::native::NativeBind::DateTime(*dt),
+                Value::Decimal(dec) => crate::native::NativeBind::Decimal(*dec),
+                Value::Uuid(u) => crate::native::NativeBind::Uuid(*u),
+            })
+            .collect();
+
+        let rows = crate::facade::execute_raw_rows(self.pool, &prepared, &native_binds).await?;
+        let Some(row) = rows.first() else {
+            return Ok(PublishStats::default());
+        };
+        Ok(PublishStats {
+            total: row.int("total")?,
+            published: row.int("published")?,
+            draft: row.int("draft")?,
+            scheduled: row.int("scheduled")?,
+        })
     }
 
     #[inline]

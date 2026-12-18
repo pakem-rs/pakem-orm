@@ -1317,7 +1317,7 @@ impl_extended_lenient_decoders!(
 
 /// Helper untuk mengikat field model Rust bertipe ke `NativeBind` agar `save()` mendukung
 /// `u64`, `u32`, `Decimal`, `NaiveDate`, `NaiveDateTime`, `DateTime<Utc>`, dan `serde_json::Value`.
-pub trait ToModelBind {
+pub trait ToModelBind: Sync {
     fn to_model_bind(&self) -> crate::native::NativeBind<'_>;
 }
 

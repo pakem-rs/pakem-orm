@@ -497,6 +497,388 @@ impl Transaction {
         }
     }
 
+    /// Eksekusi SQL mutasi berparameter menggunakan `NativeBind` di dalam transaksi ini.
+    pub async fn exec_native_raw(
+        &self,
+        sql: &str,
+        binds: &[crate::native::NativeBind<'_>],
+    ) -> Result<u64, sqlx::Error> {
+        let start = std::time::Instant::now();
+        let mut lock = self.inner.lock().await;
+        let res = match &mut *lock {
+            #[cfg(feature = "sqlite")]
+            TxInner::Sqlite(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                let mut args = sqlx::sqlite::SqliteArguments::default();
+                for b in binds {
+                    <sqlx::Sqlite as crate::native::NativeBackend>::bind_native(&mut args, b)?;
+                }
+                Ok(sqlx::query_with(sql, args).execute(&mut **tx).await?.rows_affected())
+            }
+            #[cfg(feature = "postgres")]
+            TxInner::Postgres(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                let mut args = sqlx::postgres::PgArguments::default();
+                for b in binds {
+                    <sqlx::Postgres as crate::native::NativeBackend>::bind_native(&mut args, b)?;
+                }
+                Ok(sqlx::query_with(sql, args).execute(&mut **tx).await?.rows_affected())
+            }
+            #[cfg(feature = "mysql")]
+            TxInner::MySql(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                let mut args = sqlx::mysql::MySqlArguments::default();
+                for b in binds {
+                    <sqlx::MySql as crate::native::NativeBackend>::bind_native(&mut args, b)?;
+                }
+                Ok(sqlx::query_with(sql, args).execute(&mut **tx).await?.rows_affected())
+            }
+            #[cfg(feature = "any-fallback")]
+            TxInner::Sqlx(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                let mut args = sqlx::any::AnyArguments::default();
+                for b in binds {
+                    crate::native::bind_any(&mut args, b);
+                }
+                Ok(sqlx::query_with(sql, args).execute(&mut **tx).await?.rows_affected())
+            }
+            #[cfg(feature = "mssql")]
+            TxInner::Mssql(opt) => {
+                let conn = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                let mut q = tiberius::Query::new(sql);
+                for b in binds {
+                    crate::native::bind_mssql(&mut q, b);
+                }
+                let result = q
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(|e| sqlx::Error::Protocol(format!("MSSQL tx exec error: {e}")))?;
+                Ok(result.total())
+            }
+        };
+        crate::ambient::record_query_telemetry(sql, start.elapsed());
+        res
+    }
+
+    /// Eksekusi SQL SELECT berparameter menggunakan `NativeBind` di dalam transaksi ini.
+    pub async fn fetch_native_raw(
+        &self,
+        sql: &str,
+        binds: &[crate::native::NativeBind<'_>],
+    ) -> Result<Vec<Row>, sqlx::Error> {
+        let start = std::time::Instant::now();
+        let mut lock = self.inner.lock().await;
+        let res = match &mut *lock {
+            #[cfg(feature = "sqlite")]
+            TxInner::Sqlite(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                let mut args = sqlx::sqlite::SqliteArguments::default();
+                for b in binds {
+                    <sqlx::Sqlite as crate::native::NativeBackend>::bind_native(&mut args, b)?;
+                }
+                let rows = sqlx::query_with(sql, args).fetch_all(&mut **tx).await?;
+                let mut out = Vec::with_capacity(rows.len());
+                for r in &rows {
+                    out.push(Row(
+                        <sqlx::Sqlite as crate::native::NativeBackend>::decode_row_json(r)?,
+                    ));
+                }
+                Ok(out)
+            }
+            #[cfg(feature = "postgres")]
+            TxInner::Postgres(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                let mut args = sqlx::postgres::PgArguments::default();
+                for b in binds {
+                    <sqlx::Postgres as crate::native::NativeBackend>::bind_native(&mut args, b)?;
+                }
+                let rows = sqlx::query_with(sql, args).fetch_all(&mut **tx).await?;
+                let mut out = Vec::with_capacity(rows.len());
+                for r in &rows {
+                    out.push(Row(
+                        <sqlx::Postgres as crate::native::NativeBackend>::decode_row_json(r)?,
+                    ));
+                }
+                Ok(out)
+            }
+            #[cfg(feature = "mysql")]
+            TxInner::MySql(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                let mut args = sqlx::mysql::MySqlArguments::default();
+                for b in binds {
+                    <sqlx::MySql as crate::native::NativeBackend>::bind_native(&mut args, b)?;
+                }
+                let rows = sqlx::query_with(sql, args).fetch_all(&mut **tx).await?;
+                let mut out = Vec::with_capacity(rows.len());
+                for r in &rows {
+                    out.push(Row(
+                        <sqlx::MySql as crate::native::NativeBackend>::decode_row_json(r)?,
+                    ));
+                }
+                Ok(out)
+            }
+            #[cfg(feature = "any-fallback")]
+            TxInner::Sqlx(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                let mut args = sqlx::any::AnyArguments::default();
+                for b in binds {
+                    crate::native::bind_any(&mut args, b);
+                }
+                let rows = sqlx::query_with(sql, args).fetch_all(&mut **tx).await?;
+                let mut out = Vec::with_capacity(rows.len());
+                for r in &rows {
+                    out.push(Row(try_any_row_to_json(r)?));
+                }
+                Ok(out)
+            }
+            #[cfg(feature = "mssql")]
+            TxInner::Mssql(opt) => {
+                let conn = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                let mut q = tiberius::Query::new(sql);
+                for b in binds {
+                    crate::native::bind_mssql(&mut q, b);
+                }
+                let stream = q
+                    .query(&mut *conn)
+                    .await
+                    .map_err(|e| sqlx::Error::Protocol(format!("MSSQL tx query error: {e}")))?;
+                let rows = stream
+                    .into_first_result()
+                    .await
+                    .map_err(|e| sqlx::Error::Protocol(format!("MSSQL tx result error: {e}")))?;
+                let mut out = Vec::with_capacity(rows.len());
+                for r in &rows {
+                    out.push(Row(crate::mssql_adapter::try_row_to_json(r)?));
+                }
+                Ok(out)
+            }
+        };
+        crate::ambient::record_query_telemetry(sql, start.elapsed());
+        res
+    }
+
+    /// Eksekusi `Model::find` di dalam transaksi ambient aktif.
+    pub async fn model_find<M: crate::model::Model>(
+        &self,
+        sql_sqlite: &str,
+        sql_pg: &str,
+        sql_mysql: &str,
+        id: i64,
+    ) -> Result<M, sqlx::Error> {
+        let _ = (sql_pg, sql_mysql);
+        let mut lock = self.inner.lock().await;
+        match &mut *lock {
+            #[cfg(feature = "sqlite")]
+            TxInner::Sqlite(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                sqlx::query(sql_sqlite)
+                    .bind(id)
+                    .try_map(|row: sqlx::sqlite::SqliteRow| M::from_sqlite_row(&row))
+                    .fetch_one(&mut **tx)
+                    .await
+            }
+            #[cfg(feature = "postgres")]
+            TxInner::Postgres(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                sqlx::query(sql_pg)
+                    .bind(id)
+                    .try_map(|row: sqlx::postgres::PgRow| M::from_pg_row(&row))
+                    .fetch_one(&mut **tx)
+                    .await
+            }
+            #[cfg(feature = "mysql")]
+            TxInner::MySql(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                sqlx::query(sql_mysql)
+                    .bind(id)
+                    .try_map(|row: sqlx::mysql::MySqlRow| M::from_mysql_row(&row))
+                    .fetch_one(&mut **tx)
+                    .await
+            }
+            #[cfg(feature = "any-fallback")]
+            TxInner::Sqlx(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                let sql = match self.kind {
+                    DatabaseKind::Postgres => sql_pg,
+                    DatabaseKind::MySql => sql_mysql,
+                    _ => sql_sqlite,
+                };
+                sqlx::query(sql)
+                    .bind(id)
+                    .try_map(|row: sqlx::any::AnyRow| M::from_any_row(&row))
+                    .fetch_one(&mut **tx)
+                    .await
+            }
+            #[allow(unreachable_patterns)]
+            _ => Err(DatabasePool::no_native_pool_err(self.kind)),
+        }
+    }
+
+    /// Eksekusi `Model::save` (UPDATE) di dalam transaksi ambient aktif.
+    pub async fn model_update_binds(
+        &self,
+        sql_other: &str,
+        sql_pg: &str,
+        sql_mysql: &str,
+        binds: &[&dyn crate::row_decoder::ToModelBind],
+    ) -> Result<(), sqlx::Error> {
+        let _ = (sql_pg, sql_mysql);
+        let mut lock = self.inner.lock().await;
+        match &mut *lock {
+            #[cfg(feature = "sqlite")]
+            TxInner::Sqlite(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                let mut args = sqlx::sqlite::SqliteArguments::default();
+                crate::row_decoder::bind_model_fields_to_native::<sqlx::Sqlite>(&mut args, binds)?;
+                sqlx::query_with(sql_other, args).execute(&mut **tx).await?;
+                Ok(())
+            }
+            #[cfg(feature = "postgres")]
+            TxInner::Postgres(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                let mut args = sqlx::postgres::PgArguments::default();
+                crate::row_decoder::bind_model_fields_to_native::<sqlx::Postgres>(&mut args, binds)?;
+                sqlx::query_with(sql_pg, args).execute(&mut **tx).await?;
+                Ok(())
+            }
+            #[cfg(feature = "mysql")]
+            TxInner::MySql(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                let mut args = sqlx::mysql::MySqlArguments::default();
+                crate::row_decoder::bind_model_fields_to_native::<sqlx::MySql>(&mut args, binds)?;
+                sqlx::query_with(sql_mysql, args).execute(&mut **tx).await?;
+                Ok(())
+            }
+            #[allow(unreachable_patterns)]
+            _ => Err(DatabasePool::no_native_pool_err(self.kind)),
+        }
+    }
+
+    /// Eksekusi `Model::save` (INSERT) di dalam transaksi ambient aktif dan kembalikan ID baru.
+    pub async fn model_insert_binds(
+        &self,
+        sql_sqlite: &str,
+        sql_pg: &str,
+        sql_mysql: &str,
+        binds: &[&dyn crate::row_decoder::ToModelBind],
+    ) -> Result<i64, sqlx::Error> {
+        let _ = (sql_pg, sql_mysql);
+        let mut lock = self.inner.lock().await;
+        match &mut *lock {
+            #[cfg(feature = "sqlite")]
+            TxInner::Sqlite(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                let mut args = sqlx::sqlite::SqliteArguments::default();
+                crate::row_decoder::bind_model_fields_to_native::<sqlx::Sqlite>(&mut args, binds)?;
+                let row: (i64,) = sqlx::query_as_with(sql_sqlite, args)
+                    .fetch_one(&mut **tx)
+                    .await?;
+                Ok(row.0)
+            }
+            #[cfg(feature = "postgres")]
+            TxInner::Postgres(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                let mut args = sqlx::postgres::PgArguments::default();
+                crate::row_decoder::bind_model_fields_to_native::<sqlx::Postgres>(&mut args, binds)?;
+                let row: (i64,) = sqlx::query_as_with(sql_pg, args)
+                    .fetch_one(&mut **tx)
+                    .await?;
+                Ok(row.0)
+            }
+            #[cfg(feature = "mysql")]
+            TxInner::MySql(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                let mut args = sqlx::mysql::MySqlArguments::default();
+                crate::row_decoder::bind_model_fields_to_native::<sqlx::MySql>(&mut args, binds)?;
+                let res = sqlx::query_with(sql_mysql, args)
+                    .execute(&mut **tx)
+                    .await?;
+                Ok(res.last_insert_id() as i64)
+            }
+            #[allow(unreachable_patterns)]
+            _ => Err(DatabasePool::no_native_pool_err(self.kind)),
+        }
+    }
+
+    /// Eksekusi `Model::delete` di dalam transaksi ambient aktif.
+    pub async fn model_delete(
+        &self,
+        sql_other: &str,
+        sql_pg: &str,
+        id: i64,
+    ) -> Result<bool, sqlx::Error> {
+        let _ = sql_pg;
+        let mut lock = self.inner.lock().await;
+        match &mut *lock {
+            #[cfg(feature = "sqlite")]
+            TxInner::Sqlite(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                let res = sqlx::query(sql_other).bind(id).execute(&mut **tx).await?;
+                Ok(res.rows_affected() > 0)
+            }
+            #[cfg(feature = "postgres")]
+            TxInner::Postgres(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                let res = sqlx::query(sql_pg).bind(id).execute(&mut **tx).await?;
+                Ok(res.rows_affected() > 0)
+            }
+            #[cfg(feature = "mysql")]
+            TxInner::MySql(opt) => {
+                let tx = opt
+                    .as_mut()
+                    .ok_or_else(|| sqlx::Error::Configuration("Transaksi sudah ditutup".into()))?;
+                let res = sqlx::query(sql_other).bind(id).execute(&mut **tx).await?;
+                Ok(res.rows_affected() > 0)
+            }
+            #[allow(unreachable_patterns)]
+            _ => Err(DatabasePool::no_native_pool_err(self.kind)),
+        }
+    }
+
     /// Inisialisasi query builder berbasis nama tabel langsung TANPA sintaks generic `<>`.
     /// Contoh: `tx.table("accounts").where_eq("id", 1).decrement("balance", 50000).await?;`
     pub fn table(&self, name: &'static str) -> TableQueryBuilder {

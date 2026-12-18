@@ -6,6 +6,23 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [0.7.0] - 2026-12-19
+
+### ✨ Phase 10b — `TxScope` Hooks, Ambient `Tx`, Cross-DB `PivotSync`, `agg_counts` & `AutoSlug`
+- **Unified Ambient Transaction & Savepoint-Aware `TxScope` (`src/ambient.rs`, `src/transaction.rs`, `src/facade.rs`)**:
+  - Memindahkan `AMBIENT_TX` / `current_tx()` ke `pakem-orm` dan menambahkan `run_transactional_on`, `tx_on_commit` (FIFO di luar lock DB), `tx_on_rollback` (LIFO), isolasi panic `catch_unwind` + `tracing::error!`, serta `warn_if_ambient_tx_write` pada build debug.
+  - Menambahkan `exec_native_raw`, `fetch_native_raw`, `model_find`, `model_update_binds`, `model_insert_binds`, `model_delete`, serta `ToModelBind: Sync`.
+- **Cross-DB `PivotSync` & `find_or_create_by_names` (`src/pivot.rs`)**:
+  - Sinkronisasi `belongs_to_many` (`sync`, `attach`, `detach`, `SyncReport`) bebas N+1 dengan sort+dedup ID, chunking ≤ 500 bind/statement, serta SQL idempoten lintas SQLite/Postgres/MySQL/MSSQL (`MERGE ... WITH (HOLDLOCK)`).
+- **Single-Round-Trip Stats (`QueryBuilder::agg_counts`, `PublishStats`, `src/orm.rs`)**:
+  - Menghitung `total`, `published`, `draft`, dan `scheduled` dalam 1 query dengan `COALESCE(SUM(...), 0)` dan filter soft-delete otomatis.
+- **`AutoSlug` UTF-8 Safe & Bounded Retry (`src/observer.rs`)**:
+  - Pemotongan aman `char_indices()` (`slugify_with_max`), validasi tabel `Ident::parse`, dan retry terbatas `MAX_ATTEMPTS = 16` (`base`, `base-2`, `base-3`, ...) lalu fallback UUID pendek.
+- **Dev-Only Query Telemetry (`#[cfg(debug_assertions)]`)**:
+  - Melacak jumlah query, durasi, dan peringatan `tracing::warn!` bila bentuk SQL yang sama dieksekusi > 5 kali dalam satu request.
+
+---
+
 ## [0.6.0] - 2026-12-14
 
 ### ✨ Phase 10 — `Search` Multi-Kolom Aman Wildcard & Sequence Atomik (`pakem_sequences`)
