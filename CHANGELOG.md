@@ -6,6 +6,13 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [0.7.1] - 2026-12-22
+
+### 🔧 Penyelarasan Dependensi
+- Menyelaraskan constraint dependensi `pakem-derive` di `Cargo.toml` ke `1.6.0` agar selaras dengan rilis ekosistem terbaru tanpa drift `Cargo.lock`.
+
+---
+
 ## [0.7.0] - 2026-12-19
 
 ### ✨ Phase 10b — `TxScope` Hooks, Ambient `Tx`, Cross-DB `PivotSync`, `agg_counts` & `AutoSlug`
