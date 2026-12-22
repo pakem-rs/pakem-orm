@@ -6,6 +6,19 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [0.8.0] - 2026-12-23
+
+### ✨ Phase 12 — `TestTxGuard`, `CURRENT_REQUEST_ID` & Production Slow-Query Redactor
+- **Auto-Rollback Test Isolation (`testing` feature, `src/ambient.rs`)**:
+  - Menambahkan feature opt-in `testing = []` (tidak diaktifkan di `default` atau `all`).
+  - Menambahkan `TestTxGuard` (`begin`, `tx`, `scope`, `commit_hook_names`, `commit_hook_count`, `assert_commit_hook_count`, `rollback`, `Drop` non-panic), `run_tx_test`, dan `tx_on_commit_named(name, f)` dengan `SAVEPOINT` monotonik (`pakem_sp_<n>`) serta penekanan side-effect `tx_on_commit` pada mode pengujian.
+- **Request ID Context (`src/ambient.rs`)**:
+  - Menambahkan `CURRENT_REQUEST_ID` (`tokio::task_local!`), `current_request_id()`, dan `scope_request_id(id, fut)`.
+- **Production Slow-Query Observability (`src/ambient.rs`)**:
+  - Menambahkan `QueryObsConfig` (`PAKEM_SLOW_QUERY_MS`, `PAKEM_SLOW_QUERY_ERROR_MS`, `PAKEM_QUERY_FINGERPRINT_MAX_LEN`), atomic counters (`TOTAL_QUERIES`, `SLOW_QUERIES`), `fingerprint_sql` (redaksi literal `'...'` & angka, UTF-8 safe), dan `log_slow_query_if_needed`.
+
+---
+
 ## [0.7.1] - 2026-12-22
 
 ### 🔧 Penyelarasan Dependensi
