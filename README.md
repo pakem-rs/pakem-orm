@@ -12,7 +12,7 @@ Supports **SQLite**, **PostgreSQL** (`postgres` & `pg-fast`), **MySQL**, and **M
 
 ## ✨ Key Features
 
-- **Eloquent-Style Active Record, PivotSync & Stats (`QueryBuilder`)**: `Model::query(&pool)`, `find`, `all`, `create`, `save`, `delete`, `restore`, `force_delete`, `paginate`, `cursor_paginate`, `chunk_by_id`, `sole`, `agg_counts` (`PublishStats`), `PivotSync` (`sync`, `attach`, `detach`, `find_or_create_by_names`), `TxScope` (`tx_on_commit` / `tx_on_rollback`), and UTF-8 safe `AutoSlug`.
+- **PakemModel Active Record, PivotSync & Stats (`QueryBuilder`)**: `Model::query(&pool)`, `find`, `all`, `create`, `save`, `delete`, `restore`, `force_delete`, `paginate`, `cursor_paginate`, `chunk_by_id`, `sole`, `agg_counts` (`PublishStats`), `PivotSync` (`sync`, `attach`, `detach`, `find_or_create_by_names`), `TxScope` (`tx_on_commit` / `tx_on_rollback`), and UTF-8 safe `AutoSlug`.
 - **Full Native Pool Execution (`QueryBuilder` & `NativeQueryBuilder`)**: `Model::query(&pool)` and `Model::native(&pool)` execute directly on `SqlitePool`, `PgPool` (`postgres` / `pg-fast`), `MySqlPool`, or `bb8-tiberius` (MSSQL) — `sqlx::Any` is opt-in only via `any-fallback` (disabled by default since `0.5.0`), eliminating `AnyTypeInfo` errors on MySQL `DATE`/`TIME`/`DATETIME`/`TIMESTAMP`/`BIGINT UNSIGNED`.
 - **Full Rust Type Support (`PakemModel`)**: `u64`, `u32`, `Decimal`, `NaiveDate`, `NaiveDateTime`, `DateTime<Utc>`, `serde_json::Value`, `Vec<u8>`, and `Option<...>` with lenient native decoding across SQLite, PostgreSQL (`postgres` & `pg-fast`), MySQL, and MSSQL.
 - **Compile-Time Typed Columns (`Model::COLUMN`)**: `User::EMAIL.eq("a@b.id")`, `User::ID.desc()`, and cross-type `Pegawai::KD_PEGAWAI.cast("VARCHAR(50)").eq(kode)`.

@@ -559,7 +559,7 @@ async fn execute_raw_mutation_on_pool(
     Err(DatabasePool::no_native_pool_err(pool.kind))
 }
 
-/// Facade `DB` bergaya Laravel untuk akses database dan transaksi cepat tanpa repot.
+/// Facade `DB` Pakem untuk akses database dan transaksi cepat yang aman.
 pub struct DB;
 
 impl DB {

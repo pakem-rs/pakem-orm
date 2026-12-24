@@ -15,7 +15,7 @@ use std::str::FromStr;
 /// Result alias ramah developer untuk operasi database & ORM (menggantikan Result<T, sqlx::Error>)
 pub type OrmResult<T> = Result<T, sqlx::Error>;
 
-/// Struct untuk menampung hasil pagination bergaya Laravel LengthAwarePaginator.
+/// Struct untuk menampung hasil pagination terstruktur Pakem (`LengthAwarePaginator`).
 /// Hasil agregasi statistik publikasi dalam satu round-trip query (`agg_counts`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PublishStats {
@@ -899,7 +899,7 @@ where
         self
     }
 
-    /// Tambahkan klausa WHERE EXISTS untuk relasi (Laravel: whereHas).
+    /// Tambahkan klausa `WHERE EXISTS` untuk relasi (`where_has`).
     /// Contoh: `query.where_has("posts", "user_id", "id")`
     pub fn where_has(mut self, relation_table: &str, foreign_key: &str, local_key: &str) -> Self {
         if let Err(e) = validate_ident(relation_table, "relation_table")
@@ -957,7 +957,7 @@ where
         self
     }
 
-    /// Tambahkan klausa WHERE NOT EXISTS untuk relasi (Laravel: whereDoesntHave).
+    /// Tambahkan klausa `WHERE NOT EXISTS` untuk relasi (`where_doesnt_have`).
     /// Contoh: `query.where_doesnt_have("posts", "user_id", "id")`
     pub fn where_doesnt_have(
         mut self,
@@ -1020,28 +1020,28 @@ where
         self
     }
 
-    /// Sertakan baris yang telah di-soft-delete dalam query (Laravel: withTrashed)
+    /// Sertakan baris yang telah di-soft-delete dalam query (`with_trashed`).
     /// Aktifkan mode soft deletes pada query ini
     pub fn soft_deletes(mut self) -> Self {
         self.has_soft_deletes = true;
         self
     }
 
-    /// Sertakan baris yang telah di-soft-delete dalam query (Laravel: withTrashed)
+    /// Sertakan baris yang telah di-soft-delete dalam query (`with_trashed`).
     pub fn with_trashed(mut self) -> Self {
         self.has_soft_deletes = true;
         self.with_trashed = true;
         self
     }
 
-    /// Ambil HANYA baris yang telah di-soft-delete (Laravel: onlyTrashed)
+    /// Ambil HANYA baris yang telah di-soft-delete (`only_trashed`).
     pub fn only_trashed(mut self) -> Self {
         self.has_soft_deletes = true;
         self.only_trashed = true;
         self
     }
 
-    /// Terapkan filter query secara kondisional jika kondisi bernilai true (Laravel: when)
+    /// Terapkan filter query secara kondisional jika kondisi bernilai `true` (`when`).
     pub fn when<F>(self, condition: bool, callback: F) -> Self
     where
         F: FnOnce(Self) -> Self,
@@ -1049,7 +1049,7 @@ where
         if condition { callback(self) } else { self }
     }
 
-    /// Terapkan filter query secara kondisional jika kondisi bernilai false (Laravel: unless)
+    /// Terapkan filter query secara kondisional jika kondisi bernilai `false` (`unless`).
     pub fn unless<F>(self, condition: bool, callback: F) -> Self
     where
         F: FnOnce(Self) -> Self,
@@ -1057,14 +1057,14 @@ where
         if !condition { callback(self) } else { self }
     }
 
-    /// Tentukan kolom SELECT kustom atau ekspresi SQL mentah (Laravel: selectRaw)
+    /// Tentukan kolom `SELECT` kustom atau ekspresi SQL mentah (`select_raw`).
     pub fn select_raw(mut self, raw_sql: &str) -> Self {
         self.select = raw_sql.to_string();
         self.select_is_custom = true;
         self
     }
 
-    /// Tambahkan klausa WHERE mentah (Laravel: `whereRaw`).
+    /// Tambahkan klausa `WHERE` mentah (`where_raw`).
     ///
     /// # Keamanan
     /// Jangan pernah memasukkan input pengguna langsung ke `raw_sql`!
@@ -1791,7 +1791,7 @@ where
         Ok(())
     }
 
-    /// Tambahkan nilai suatu kolom secara atomik di database (Laravel: increment)
+    /// Tambahkan nilai suatu kolom secara atomik di database (`increment`).
     pub async fn increment(self, column: &str, amount: i64) -> Result<u64, sqlx::Error> {
         self.check_valid()?;
         self.reject_join_mutation("increment")?;
@@ -1813,7 +1813,7 @@ where
         exec_native(self.pool, &sql, &all_binds).await
     }
 
-    /// Kurangkan nilai suatu kolom secara atomik di database (Laravel: decrement)
+    /// Kurangkan nilai suatu kolom secara atomik di database (`decrement`).
     pub async fn decrement(self, column: &str, amount: i64) -> Result<u64, sqlx::Error> {
         self.check_valid()?;
         self.reject_join_mutation("decrement")?;
@@ -1835,7 +1835,7 @@ where
         exec_native(self.pool, &sql, &all_binds).await
     }
 
-    /// Pulihkan record yang terhapus (Soft Delete Restore ala Laravel)
+    /// Pulihkan record yang terhapus (`restore`).
     pub async fn restore(self) -> Result<u64, sqlx::Error> {
         self.check_valid()?;
         self.reject_join_mutation("restore")?;
@@ -1853,7 +1853,7 @@ where
         exec_native(self.pool, &prepared_sql, &compiled.binds).await
     }
 
-    /// Ambil satu kolom tertentu sebagai Vec<String> (Laravel: pluck)
+    /// Ambil satu kolom tertentu sebagai `Vec<String>` (`pluck`).
     pub async fn pluck_strings(mut self, column: &str) -> Result<Vec<String>, sqlx::Error> {
         self.check_valid()?;
         validate_column_name(column, self.allowed_columns).map_err(sqlx::Error::Protocol)?;
@@ -1974,7 +1974,7 @@ where
     }
 
     /// Cari record berdasarkan kriteria query. Jika ditemukan, perbarui dengan data yang diberikan.
-    /// Jika tidak ditemukan, buat record baru dengan data tersebut (Laravel: updateOrCreate).
+    /// Jika tidak ditemukan, buat record baru dengan data tersebut (`update_or_create`).
     pub async fn update_or_create<K, V>(
         self,
         values: impl IntoIterator<Item = (K, V)>,
@@ -2010,7 +2010,7 @@ where
         }
     }
 
-    /// Memproses data dalam potongan batch secara bertahap (Laravel: chunk).
+    /// Memproses data dalam potongan batch secara bertahap (`chunk`).
     /// Sangat ramah memori (RAM-efficient) saat memproses data berjumlah besar.
     pub async fn chunk<F, Fut>(self, chunk_size: usize, mut callback: F) -> Result<(), sqlx::Error>
     where
@@ -2485,7 +2485,7 @@ where
         Ok(row.flatten())
     }
 
-    /// Ambil satu kolom bertipe `i64` sebagai `Vec<i64>` (Laravel: pluck).
+    /// Ambil satu kolom bertipe `i64` sebagai `Vec<i64>` (`pluck_i64`).
     pub async fn pluck_int(mut self, column: &str) -> Result<Vec<i64>, sqlx::Error> {
         self.check_valid()?;
         validate_column_name(column, self.allowed_columns).map_err(sqlx::Error::Protocol)?;

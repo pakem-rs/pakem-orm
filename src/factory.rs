@@ -3,7 +3,7 @@ use crate::model::Model;
 use async_trait::async_trait;
 use std::marker::PhantomData;
 
-/// Trait Factory — Pondasi pembuatan data mock/dummy untuk pengujian dan seeding ala Laravel.
+/// Trait Factory — Pondasi pembuatan data mock/dummy untuk pengujian dan seeding Pakem.
 #[async_trait]
 pub trait Factory<M: Model + Send + Sync + 'static>: Send + Sync + Sized {
     /// Definisikan nilai atribut default untuk sebuah instance model

@@ -34,7 +34,7 @@ pub trait Seeder: Send + Sync {
 
 /// Helper function untuk mengeksekusi seeder anak secara langsung dari dalam seeder lain.
 ///
-/// Mirip dengan `$this->call(UserSeeder::class)` di Laravel:
+/// Contoh pemanggilan seeder berantai pada Pakem:
 /// ```rust,ignore
 /// call_seeder::<UserSeeder>(db).await?;
 /// ```

@@ -164,7 +164,7 @@ pub trait Model:
         Self::query(pool).oldest()
     }
 
-    /// Shortcut query WHERE EXISTS relasi (Laravel: Model::whereHas)
+    /// Shortcut query `WHERE EXISTS` relasi (`where_has`).
     fn where_has<'a>(
         pool: &'a DatabasePool,
         relation_table: &'a str,
@@ -174,7 +174,7 @@ pub trait Model:
         Self::query(pool).where_has(relation_table, foreign_key, local_key)
     }
 
-    /// Shortcut query WHERE NOT EXISTS relasi (Laravel: Model::whereDoesntHave)
+    /// Shortcut query `WHERE NOT EXISTS` relasi (`where_doesnt_have`).
     fn where_doesnt_have<'a>(
         pool: &'a DatabasePool,
         relation_table: &'a str,
@@ -198,7 +198,7 @@ pub trait Model:
         Self::query(pool).paginate(page, per_page).await
     }
 
-    /// Hapus record berdasarkan ID (alias delete ala Laravel Destroy)
+    /// Hapus record berdasarkan ID (`destroy`).
     async fn destroy(pool: &DatabasePool, id: i64) -> Result<bool, sqlx::Error> {
         Self::delete(pool, id).await
     }
@@ -252,7 +252,7 @@ pub trait Model:
         Self::create(pool, create_map).await
     }
 
-    /// Update record jika ditemukan berdasarkan atribut, atau buat baru jika tidak ada (Laravel: updateOrCreate).
+    /// Update record jika ditemukan berdasarkan atribut, atau buat baru jika tidak ada (`update_or_create`).
     async fn update_or_create<K, V>(
         pool: &DatabasePool,
         attributes: impl IntoIterator<Item = (K, V)> + Send,
@@ -303,7 +303,7 @@ pub trait Model:
         Self::create(pool, create_map).await
     }
 
-    /// Ambil sekumpulan record berdasarkan array of primary key IDs (Laravel: findMany).
+    /// Ambil sekumpulan record berdasarkan array primary key IDs (`find_many`).
     async fn find_many(pool: &DatabasePool, ids: &[i64]) -> Result<Vec<Self>, sqlx::Error> {
         if ids.is_empty() {
             return Ok(Vec::new());
@@ -311,7 +311,7 @@ pub trait Model:
         Self::query(pool).where_in("id", ids.to_vec()).get().await
     }
 
-    /// Pulihkan record yang telah di-soft-delete (Laravel: restore)
+    /// Pulihkan record yang telah di-soft-delete (`restore`).
     async fn restore(pool: &DatabasePool, id: i64) -> Result<bool, sqlx::Error> {
         let sql = format!("UPDATE {} SET deleted_at = NULL WHERE id = ?", Self::TABLE);
         let sql = pool.prepare_sql(&sql);
@@ -321,7 +321,7 @@ pub trait Model:
         Ok(rows > 0)
     }
 
-    /// Hapus record secara permanen (Hard Delete) dari database (Laravel: forceDelete)
+    /// Hapus record secara permanen (Hard Delete) dari database (`force_delete`).
     async fn force_delete(pool: &DatabasePool, id: i64) -> Result<bool, sqlx::Error> {
         let sql = format!("DELETE FROM {} WHERE id = ?", Self::TABLE);
         let sql = pool.prepare_sql(&sql);
@@ -331,19 +331,19 @@ pub trait Model:
         Ok(rows > 0)
     }
 
-    /// Kosongkan seluruh data tabel model (Laravel: truncate)
+    /// Kosongkan seluruh data tabel model (`truncate`).
     async fn truncate(pool: &DatabasePool) -> Result<(), sqlx::Error> {
         let sql = format!("DELETE FROM {}", Self::TABLE);
         pool.execute_raw(&sql).await?;
         Ok(())
     }
 
-    /// Shortcut query yang menyertakan data yang sudah di-soft-delete (Laravel: withTrashed)
+    /// Shortcut query yang menyertakan data yang sudah di-soft-delete (`with_trashed`).
     fn with_trashed<'a>(pool: &'a DatabasePool) -> QueryBuilder<'a, Self> {
         Self::query(pool).with_trashed()
     }
 
-    /// Shortcut query yang HANYA mengambil data yang telah di-soft-delete (Laravel: onlyTrashed)
+    /// Shortcut query yang HANYA mengambil data yang telah di-soft-delete (`only_trashed`).
     fn only_trashed<'a>(pool: &'a DatabasePool) -> QueryBuilder<'a, Self> {
         Self::query(pool).only_trashed()
     }
@@ -466,7 +466,7 @@ pub trait Model:
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-//  HUMAN ELOQUENT RELATIONSHIP MACROS (Laravel-Style Declarations)
+//  PAKEM MODEL RELATIONSHIP MACROS (Declarative Declarations)
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// Trait untuk konversi foreign key id (baik i64 maupun Option<i64>) secara otomatis.
@@ -498,7 +498,7 @@ impl IntoForeignKey for Option<i32> {
     }
 }
 
-/// Macro deklarasi relasi Belongs To (N to 1) bergaya Laravel.
+/// Macro deklarasi relasi Belongs To (N to 1) Pakem.
 ///
 /// # Contoh Penggunaan:
 /// ```rust,ignore
@@ -531,7 +531,7 @@ macro_rules! belongs_to {
     };
 }
 
-/// Macro deklarasi relasi Has Many (1 to N) bergaya Laravel.
+/// Macro deklarasi relasi Has Many (1 to N) Pakem.
 ///
 /// # Contoh Penggunaan:
 /// ```rust,ignore
@@ -563,7 +563,7 @@ macro_rules! has_many {
     };
 }
 
-/// Macro deklarasi relasi Has One (1 to 1) bergaya Laravel.
+/// Macro deklarasi relasi Has One (1 to 1) Pakem.
 ///
 /// # Contoh Penggunaan:
 /// ```rust,ignore
@@ -594,7 +594,7 @@ macro_rules! has_one {
     };
 }
 
-/// Macro deklarasi relasi Belongs To Many (Many to Many / Pivot Table) bergaya Laravel.
+/// Macro deklarasi relasi Belongs To Many (Many to Many / Pivot Table) Pakem.
 ///
 /// # Contoh Penggunaan:
 /// ```rust,ignore

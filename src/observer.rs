@@ -61,7 +61,7 @@ pub trait ModelLifecycle: Sized + Send + Sync {
 
 /// Trait untuk Observer mandiri yang mengamati model dari class terpisah (Separation of Concerns).
 ///
-/// Mirip dengan `UserObserver` pada Laravel Eloquent.
+/// Contoh implementasi lifecycle observer pada model `User` (`PakemModel`).
 #[async_trait]
 pub trait Observer<T>: Send + Sync {
     async fn saving(&self, _model: &mut T, _pool: &DatabasePool) -> Result<(), sqlx::Error> {

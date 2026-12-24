@@ -108,66 +108,78 @@ pub mod __private {
 }
 
 #[cfg(feature = "sqlite")]
+#[doc(hidden)]
 #[macro_export]
 macro_rules! __pakem_if_sqlite {
     ($($tt:tt)*) => { $($tt)* };
 }
 #[cfg(not(feature = "sqlite"))]
+#[doc(hidden)]
 #[macro_export]
 macro_rules! __pakem_if_sqlite {
     ($($tt:tt)*) => {};
 }
 
 #[cfg(feature = "postgres")]
+#[doc(hidden)]
 #[macro_export]
 macro_rules! __pakem_if_postgres {
     ($($tt:tt)*) => { $($tt)* };
 }
 #[cfg(not(feature = "postgres"))]
+#[doc(hidden)]
 #[macro_export]
 macro_rules! __pakem_if_postgres {
     ($($tt:tt)*) => {};
 }
 
 #[cfg(feature = "pg-fast")]
+#[doc(hidden)]
 #[macro_export]
 macro_rules! __pakem_if_pg_fast {
     ($($tt:tt)*) => { $($tt)* };
 }
 #[cfg(not(feature = "pg-fast"))]
+#[doc(hidden)]
 #[macro_export]
 macro_rules! __pakem_if_pg_fast {
     ($($tt:tt)*) => {};
 }
 
 #[cfg(feature = "mysql")]
+#[doc(hidden)]
 #[macro_export]
 macro_rules! __pakem_if_mysql {
     ($($tt:tt)*) => { $($tt)* };
 }
 #[cfg(not(feature = "mysql"))]
+#[doc(hidden)]
 #[macro_export]
 macro_rules! __pakem_if_mysql {
     ($($tt:tt)*) => {};
 }
 
 #[cfg(feature = "any-fallback")]
+#[doc(hidden)]
 #[macro_export]
 macro_rules! __pakem_if_any_fallback {
     ($($tt:tt)*) => { $($tt)* };
 }
 #[cfg(not(feature = "any-fallback"))]
+#[doc(hidden)]
 #[macro_export]
 macro_rules! __pakem_if_any_fallback {
     ($($tt:tt)*) => {};
 }
 
 #[cfg(not(feature = "any-fallback"))]
+#[doc(hidden)]
 #[macro_export]
 macro_rules! __pakem_if_not_any_fallback {
     ($($tt:tt)*) => { $($tt)* };
 }
 #[cfg(feature = "any-fallback")]
+#[doc(hidden)]
 #[macro_export]
 macro_rules! __pakem_if_not_any_fallback {
     ($($tt:tt)*) => {};

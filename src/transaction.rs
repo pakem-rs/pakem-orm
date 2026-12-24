@@ -2516,7 +2516,7 @@ impl TableQueryBuilder {
         }
     }
 
-    /// Kurangkan nilai kolom secara atomik di database (Laravel: decrement).
+    /// Kurangkan nilai kolom secara atomik di database.
     pub async fn decrement(&self, column: &str, amount: i64) -> Result<u64, sqlx::Error> {
         self.check_valid()?;
         self.reject_join_mutation("decrement")?;
@@ -2579,7 +2579,7 @@ impl TableQueryBuilder {
         }
     }
 
-    /// Tambahkan nilai kolom secara atomik di database (Laravel: increment).
+    /// Tambahkan nilai kolom secara atomik di database.
     pub async fn increment(&self, column: &str, amount: i64) -> Result<u64, sqlx::Error> {
         self.check_valid()?;
         self.reject_join_mutation("increment")?;
@@ -2642,7 +2642,7 @@ impl TableQueryBuilder {
         }
     }
 
-    /// Insert baris baru ke tabel (Laravel: insert).
+    /// Insert baris baru ke tabel.
     pub async fn insert<K, V>(
         &self,
         values: impl IntoIterator<Item = (K, V)>,
