@@ -31,8 +31,8 @@ Supports **SQLite**, **PostgreSQL** (`postgres` & `pg-fast`), **MySQL**, and **M
 
 ```toml
 [dependencies]
-pakem-orm = { version = "0.7.0", features = ["sqlite", "postgres", "mssql"] }
-pakem-derive = "1.5.0"
+pakem-orm = { version = "0.9.0", features = ["sqlite", "postgres", "mssql"] }
+pakem-derive = "1.7.0"
 serde = { version = "1", features = ["derive"] }
 ```
 
