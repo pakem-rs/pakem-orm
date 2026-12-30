@@ -2075,6 +2075,107 @@ impl TableQueryBuilder {
         self
     }
 
+    /// Filter tanggal inklusif mulai dari `date` (`col >= 'YYYY-MM-DD 00:00:00'`, SARGable / index-friendly).
+    pub fn where_date_gte(mut self, column: &str, date: impl std::fmt::Display) -> Self {
+        let bound = match crate::cond::date_start_bound(&date.to_string()) {
+            Ok(b) => b,
+            Err(e) => {
+                self.record_error(e);
+                return self;
+            }
+        };
+        match Ident::parse(column, &[]) {
+            Ok(ident) => self.conds.push((
+                Joiner::And,
+                Cond::Cmp(ident, crate::cond::Op::Gte, Value::Text(bound)),
+            )),
+            Err(e) => self.record_error(e),
+        }
+        self
+    }
+
+    /// Filter tanggal inklusif sampai akhir hari `date` menggunakan *half-open interval*
+    /// (`col < 'next_day 00:00:00'`, SARGable / aman untuk `DATE` & `DATETIME` / `DATETIME2`).
+    pub fn where_date_lte(mut self, column: &str, date: impl std::fmt::Display) -> Self {
+        let bound = match crate::cond::date_next_day_bound(&date.to_string()) {
+            Ok(b) => b,
+            Err(e) => {
+                self.record_error(e);
+                return self;
+            }
+        };
+        match Ident::parse(column, &[]) {
+            Ok(ident) => self.conds.push((
+                Joiner::And,
+                Cond::Cmp(ident, crate::cond::Op::Lt, Value::Text(bound)),
+            )),
+            Err(e) => self.record_error(e),
+        }
+        self
+    }
+
+    /// Filter rentang tanggal inklusif `[start, end]` menggunakan *half-open interval*
+    /// (`col >= 'start 00:00:00' AND col < 'end_next_day 00:00:00'`).
+    pub fn where_date_between(
+        mut self,
+        column: &str,
+        start: impl std::fmt::Display,
+        end: impl std::fmt::Display,
+    ) -> Self {
+        let start_bound = match crate::cond::date_start_bound(&start.to_string()) {
+            Ok(b) => b,
+            Err(e) => {
+                self.record_error(e);
+                return self;
+            }
+        };
+        let end_bound = match crate::cond::date_next_day_bound(&end.to_string()) {
+            Ok(b) => b,
+            Err(e) => {
+                self.record_error(e);
+                return self;
+            }
+        };
+        match Ident::parse(column, &[]) {
+            Ok(ident) => {
+                self.conds.push((
+                    Joiner::And,
+                    Cond::Cmp(ident.clone(), crate::cond::Op::Gte, Value::Text(start_bound)),
+                ));
+                self.conds.push((
+                    Joiner::And,
+                    Cond::Cmp(ident, crate::cond::Op::Lt, Value::Text(end_bound)),
+                ));
+            }
+            Err(e) => self.record_error(e),
+        }
+        self
+    }
+
+    /// Pencarian `LIKE` lintas banyak kolom dalam satu grup `OR`: `(col_a LIKE ? OR col_b LIKE ?)`.
+    /// No-op aman jika `columns` kosong.
+    pub fn where_any_like<V: Into<Value>>(mut self, columns: &[&str], pattern: V) -> Self {
+        if columns.is_empty() {
+            return self;
+        }
+        let val = pattern.into();
+        let mut group = Vec::with_capacity(columns.len());
+        for (idx, col) in columns.iter().enumerate() {
+            match Ident::parse(col, &[]) {
+                Ok(ident) => {
+                    let joiner = if idx == 0 { Joiner::And } else { Joiner::Or };
+                    group.push((joiner, Cond::Cmp(ident, crate::cond::Op::Like, val.clone())));
+                }
+                Err(e) => {
+                    self.record_error(e);
+                    return self;
+                }
+            }
+        }
+        self.conds.push((Joiner::And, Cond::Group(group)));
+        self
+    }
+
     /// Filter berdasarkan tahun dari kolom tanggal lintas dialek (`YEAR(...)` / `EXTRACT(YEAR FROM ...)` / `strftime('%Y', ...)`).
     pub fn where_year(mut self, column: &str, year: i32) -> Self {
         match Ident::parse(column, &[]) {

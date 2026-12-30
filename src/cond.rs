@@ -609,6 +609,35 @@ pub fn escape_like(raw: &str) -> String {
     out
 }
 
+/// Parse string tanggal (`YYYY-MM-DD` atau prefix `YYYY-MM-DD...`) menjadi `NaiveDate`.
+fn parse_iso_date(raw: &str) -> Result<NaiveDate, String> {
+    let trimmed = raw.trim();
+    if trimmed.len() < 10 || !trimmed.is_char_boundary(10) {
+        return Err(format!(
+            "Invalid date '{}': expected ISO format YYYY-MM-DD",
+            raw
+        ));
+    }
+    let date_part = &trimmed[..10];
+    NaiveDate::parse_from_str(date_part, "%Y-%m-%d")
+        .map_err(|e| format!("Invalid date '{}': {} (expected YYYY-MM-DD)", raw, e))
+}
+
+/// Kembalikan batas awal hari (`YYYY-MM-DD 00:00:00`) yang *SARGable* untuk `where_date_gte`.
+pub fn date_start_bound(raw: &str) -> Result<String, String> {
+    let d = parse_iso_date(raw)?;
+    Ok(format!("{} 00:00:00", d.format("%Y-%m-%d")))
+}
+
+/// Kembalikan batas *half-open* hari berikutnya (`YYYY-MM-DD 00:00:00`) untuk `where_date_lte` (`col < next_day 00:00:00`).
+pub fn date_next_day_bound(raw: &str) -> Result<String, String> {
+    let d = parse_iso_date(raw)?;
+    let next = d
+        .succ_opt()
+        .ok_or_else(|| format!("Date overflow when computing next day for '{}'", raw))?;
+    Ok(format!("{} 00:00:00", next.format("%Y-%m-%d")))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Compiled {
     pub sql: String,
