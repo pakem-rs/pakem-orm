@@ -6,6 +6,18 @@ Format pencatatan mengacu pada [Keep a Changelog](https://keepachangelog.com/en/
 
 ---
 
+## [0.9.0] - 2026-12-30
+
+### ✨ Half-Open Date Range & Multi-Column `where_any_like` (GitHub Issue `framework#29`)
+- **Helper Batas Tanggal *SARGable* (`src/cond.rs`)**:
+  - Menambahkan `date_start_bound` dan `date_next_day_bound` yang aman untuk pergantian tahun, tahun kabisat, dan validasi input tanpa panic.
+- **Method Baru `QueryBuilder` & `TableQueryBuilder` (`src/orm.rs`, `src/transaction.rs`)**:
+  - Menambahkan `where_date_gte`, `where_date_lte`, dan `where_date_between` memakai *half-open interval* (`>= start 00:00:00` dan `< next_day 00:00:00`) agar ramah B-tree index dan akurat untuk `DATE` maupun `DATETIME`/`DATETIME2`.
+  - Menambahkan `where_any_like(columns, pattern)` untuk pencarian grup `(col_a LIKE ? OR col_b LIKE ?)` dengan no-op aman saat slice kolom kosong.
+- **Pengujian (`tests/issue29_track_c_test.rs`)**: Menambahkan uji batas tanggal serta uji integrasi SQLite untuk seluruh method baru.
+
+---
+
 ## [0.8.0] - 2026-12-23
 
 ### ✨ Phase 12 — `TestTxGuard`, `CURRENT_REQUEST_ID` & Production Slow-Query Redactor
